@@ -14,7 +14,6 @@ from codex.app_server import (
 )
 from codex.protocol import types as protocol
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
-from langgraph.config import get_config
 from langgraph.graph import END, START, StateGraph, add_messages
 from langgraph.runtime import Runtime
 from opensandbox import Sandbox
@@ -98,17 +97,17 @@ class Runner:
 
 async def run(state: State, runtime: Runtime[Assistant]) -> dict[str, Any]:
     settings = adapt(runtime.context)
-    configurable = get_config().get("configurable")
-    if configurable is None:
-        raise RuntimeError("A Codex run needs its thread and assistant in the config")
+    thread = runtime.execution_info.thread_id if runtime.execution_info else None
+    if runtime.server_info is None or thread is None:
+        raise RuntimeError("A Codex run needs its thread and assistant")
     prompt = _prompt(state)
     head = state.get("head")
     waiting: human.Turn | None = None
     reason: str | None = None
 
-    lease = await lifecycle.acquire(configurable["assistant_id"], settings)
+    lease = await lifecycle.acquire(runtime.server_info.assistant_id, settings)
     async with lifecycle.connect(lease) as client:
-        space = await workspace.prepare(lease.sandbox, configurable["thread_id"])
+        space = await workspace.prepare(lease.sandbox, thread)
         relay = stream.Relay(client, human.Inbox(client, prompt.answers), prompt.id)
         runner = Runner(client, lease.sandbox, settings, space, head)
         codex = await runner.open(state.get("session"))

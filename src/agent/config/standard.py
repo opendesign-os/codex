@@ -40,13 +40,15 @@ def _memory(value: str) -> str:
     return value
 
 
-class Resources(_Strict):
+class Sandbox(_Strict):
     model_config = ConfigDict(
         frozen=True, extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True, coerce_numbers_to_str=True
     )
 
     cpu: Annotated[str, AfterValidator(_cpu)] = "1"
     memory: Annotated[str, AfterValidator(_memory)] = "2Gi"
+    egress: list[str] = Field(default_factory=list[str])
+    resident: bool = False
 
 
 class Server(_Strict):
@@ -74,8 +76,7 @@ class Assistant(_Strict):
     model: Model = Field(default_factory=Model)
     permission: Permission = Permission.AUTO
     instructions: str | None = None
-    egress: list[str] = Field(default_factory=list[str])
-    resources: Resources = Field(default_factory=Resources)
+    sandbox: Sandbox = Field(default_factory=Sandbox)
     mcp: dict[str, Server] = Field(default_factory=dict[str, Server])
     tools: list[Tool] = Field(default_factory=list[Tool])
     output: dict[str, Any] | None = None

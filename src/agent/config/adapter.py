@@ -6,7 +6,7 @@ from codex.app_server import AppServerTurnOptions
 from codex.protocol import types as protocol
 from pydantic import BaseModel, ConfigDict, Field
 
-from agent.config.standard import Assistant, Gateway, Permission, Resources, Server, Tool
+from agent.config.standard import Assistant, Gateway, Permission, Sandbox, Server, Tool
 
 SERVICE: Final = "codex"
 STANDARD: Final = frozenset(
@@ -30,8 +30,7 @@ class Extension(BaseModel):
 @dataclass(frozen=True)
 class Settings:
     gateway: Gateway
-    egress: list[str]
-    resources: Resources
+    sandbox: Sandbox
     config: CodexConfig
     turn: AppServerTurnOptions
     plan: bool
@@ -73,8 +72,7 @@ def adapt(assistant: Assistant) -> Settings:
         turn["output_schema"] = assistant.output
     return Settings(
         gateway=assistant.gateway,
-        egress=list(assistant.egress),
-        resources=assistant.resources,
+        sandbox=assistant.sandbox,
         config=CodexConfig.model_validate(config),
         turn=AppServerTurnOptions.model_validate(turn),
         plan=assistant.permission is Permission.PLAN,

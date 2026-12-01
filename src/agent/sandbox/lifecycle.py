@@ -47,10 +47,12 @@ class Lease:
     sandbox: Sandbox
     url: str
     token: str
+    idle: timedelta | None
 
 
 async def acquire(scope: str, settings: Settings) -> Lease:
     labels = {"agentos.project": PROJECT, "agentos.scope": scope}
+    idle = _idle(settings)
     fingerprint = _fingerprint(settings)
     found = await _prune(labels, fingerprint)
     if found is None:
@@ -59,8 +61,9 @@ async def acquire(scope: str, settings: Settings) -> Lease:
     else:
         nonce = (found.metadata or {})["agentos.nonce"]
         sandbox = await Sandbox.connect(found.id, connection_config=CONNECTION)
-        await sandbox.renew(env.idle)
-    return Lease(sandbox, await server.url(sandbox), server.token(scope, nonce))
+        if idle:
+            await sandbox.renew(idle)
+    return Lease(sandbox, await server.url(sandbox), server.token(scope, nonce), idle)
 
 
 @asynccontextmanager
@@ -70,25 +73,30 @@ async def connect(lease: Lease) -> AsyncGenerator[AsyncAppServerClient]:
         AppServerInitializeOptions(experimental_api=True),
     )
     try:
-        async with keepalive(lease.sandbox), client:
+        async with keepalive(lease), client:
             yield client
     finally:
         await lease.sandbox.close()
 
 
 @asynccontextmanager
-async def keepalive(sandbox: Sandbox) -> AsyncGenerator[Sandbox]:
+async def keepalive(lease: Lease) -> AsyncGenerator[None]:
+    idle = lease.idle
+    if idle is None:
+        yield
+        return
+
     async def renew() -> None:
         while True:
-            await asyncio.sleep(env.idle.total_seconds() / 3)
+            await asyncio.sleep(idle.total_seconds() / 3)
             try:
-                await sandbox.renew(env.idle)
+                await lease.sandbox.renew(idle)
             except Exception:
-                logger.exception("Failed to renew sandbox %s", sandbox.id)
+                logger.exception("Failed to renew sandbox %s", lease.sandbox.id)
 
     task = asyncio.create_task(renew())
     try:
-        yield sandbox
+        yield
     finally:
         task.cancel()
         with suppress(asyncio.CancelledError):
@@ -127,17 +135,17 @@ async def _create(settings: Settings, metadata: dict[str, str]) -> Sandbox:
     )
     sandbox = await Sandbox.create(
         IMAGE,
-        timeout=env.idle,
+        timeout=_idle(settings),
         ready_timeout=timedelta(minutes=2),
         health_check=server.ready,
         env={server.CREDENTIAL: PLACEHOLDER},
         metadata=metadata,
-        resource=settings.resources.model_dump(),
+        resource=settings.sandbox.model_dump(include={"cpu", "memory"}),
         volumes=[data, skills],
         entrypoint=server.command(settings, server.token(scope, metadata["agentos.nonce"])),
         network_policy=NetworkPolicy(
             defaultAction="deny",
-            egress=[NetworkRule(action="allow", target=target) for target in (host, *settings.egress)],
+            egress=[NetworkRule(action="allow", target=target) for target in (host, *settings.sandbox.egress)],
         ),
         credential_proxy=CredentialProxyConfig(enabled=True),
         connection_config=CONNECTION,
@@ -168,14 +176,17 @@ def _matches(info: SandboxInfo, fingerprint: str) -> bool:
     return image == IMAGE and (info.metadata or {}).get("agentos.fingerprint") == fingerprint
 
 
+def _idle(settings: Settings) -> timedelta | None:
+    return None if settings.sandbox.resident else env.idle
+
+
 def _fingerprint(settings: Settings) -> str:
     shape = {
         "gateway": str(settings.gateway.url),
         "key": settings.gateway.key.get_secret_value(),
         "provider": server.PROVIDER,
-        "egress": sorted(set(settings.egress)),
+        "sandbox": {**settings.sandbox.model_dump(), "egress": sorted(set(settings.sandbox.egress))},
         "pinned": settings.pinned,
-        "resources": settings.resources.model_dump(),
         "mount": env.mount,
     }
     return sign(json.dumps(shape, sort_keys=True))[:32]
