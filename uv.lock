@@ -343,7 +343,7 @@ requires-dist = [
     { name = "langgraph", specifier = ">=1.2.24" },
     { name = "opensandbox", specifier = ">=1.3.0" },
     { name = "pydantic", specifier = ">=2.14.4" },
-    { name = "zorvex-cli", specifier = ">=0.0.8" },
+    { name = "zorvex-cli", specifier = ">=0.0.9" },
 ]
 
 [package.metadata.requires-dev]
@@ -2791,7 +2791,7 @@ wheels = [
 
 [[package]]
 name = "zorvex-api"
-version = "0.0.8"
+version = "0.0.9"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "alembic" },
@@ -2827,14 +2827,14 @@ dependencies = [
     { name = "tenacity" },
     { name = "uvicorn", extra = ["standard"] },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5d/ee/edd8c8567851a59d57f93c823d5d1752189d38849bb774f1bed0701be4aa/zorvex_api-0.0.8.tar.gz", hash = "sha256:fd63c4b3e107d5497502b4c9873c8994cf000b290752748faf196c89c5ca2eab", size = 237748, upload-time = "2026-12-01T08:06:06.292Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fb/32/92347d7fc47fae13206082def1b6def0bf63200420d68a5816d86de9028d/zorvex_api-0.0.9.tar.gz", hash = "sha256:67266285349184d4814476a45d8e80bb1fab29129c6cd7ae30ba52c11df7b815", size = 237762, upload-time = "2026-12-01T08:19:57.301Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/33/32/0c6d70f36b7de463ff724107683e5c39357c120be528e244c7a2c08eca72/zorvex_api-0.0.8-py3-none-any.whl", hash = "sha256:bb03e427cb91df904e0d2086d020b50a2936db376892e75fc4c5990157f0cfd9", size = 302652, upload-time = "2026-12-01T08:06:04.568Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/4b/119192a0d183c4c326b50425c7b9b88744d39013caaec9d6892cba4ec9a8/zorvex_api-0.0.9-py3-none-any.whl", hash = "sha256:1ea1f366bf835c78a34d2163e5c21c15a56da6ef006ef1310e5046d84a66a53d", size = 302653, upload-time = "2026-12-01T08:19:55.849Z" },
 ]
 
 [[package]]
 name = "zorvex-cli"
-version = "0.0.8"
+version = "0.0.9"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -2842,9 +2842,9 @@ dependencies = [
     { name = "rich" },
     { name = "zorvex-api" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/02/ee/358c047ab79dacbb84bc607432295acbb2b688783f94a4d0b25df37fb6cb/zorvex_cli-0.0.8.tar.gz", hash = "sha256:78001ec38c4d084c4071c123cde9802cc781ce5984accefec29a9f2c64429dcc", size = 18686, upload-time = "2026-12-01T08:06:28.43Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/dc/cf/30fa3fbd1ee1d86b5448fd41262f82c6c3dd22ab6ad134562ba466769def/zorvex_cli-0.0.9.tar.gz", hash = "sha256:66de4e4f1fbda7365e6a0521ee31a4a810b9c84f2a38e7ca9313f1d9c6ef02fc", size = 18655, upload-time = "2026-12-01T08:20:21.059Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c3/98/831c00d9602a05f449bd5cfa229d6aa3d3b1412010928f3ab838b3621a05/zorvex_cli-0.0.8-py3-none-any.whl", hash = "sha256:faebaa431594f1bf650a69e2c878d80fe7deac92a3445f36cfca836b19a951fe", size = 26456, upload-time = "2026-12-01T08:06:27.177Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/8c/529ee734123e791ec28c4b32de0f1121d201c25d026c14205e1911315e75/zorvex_cli-0.0.9-py3-none-any.whl", hash = "sha256:f763189096a3f308092774b019aa7fa3d6011da6c34b8ebff8f0f9f665413bc3", size = 26456, upload-time = "2026-12-01T08:20:19.774Z" },
 ]
 
 [[package]]
