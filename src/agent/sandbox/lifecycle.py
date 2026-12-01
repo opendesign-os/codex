@@ -31,7 +31,7 @@ from opensandbox.models.sandboxes import (
 
 from agent.config.adapter import Settings
 from agent.config.env import env
-from agent.sandbox import server
+from agent.sandbox import home, server
 from agent.sandbox.crypto import sign
 
 logger = logging.getLogger(__name__)
@@ -127,11 +127,8 @@ async def _create(settings: Settings, metadata: dict[str, str]) -> Sandbox:
     data = Volume(
         name="data", pvc=PVC(claimName=f"agentos-{PROJECT}-{scope}", createIfNotExists=True), mountPath="/data"
     )
-    skills = Volume(
-        name="skills",
-        host=Host(path=f"{env.mount}/.agent/skills/{scope}"),
-        mountPath="/etc/codex/skills",
-        readOnly=True,
+    assistant = Volume(
+        name="assistant", host=Host(path=f"{env.mount}/.agent/{scope}"), mountPath=home.ASSISTANT, readOnly=True
     )
     sandbox = await Sandbox.create(
         IMAGE,
@@ -141,7 +138,7 @@ async def _create(settings: Settings, metadata: dict[str, str]) -> Sandbox:
         env={server.CREDENTIAL: PLACEHOLDER},
         metadata=metadata,
         resource=settings.sandbox.model_dump(include={"cpu", "memory"}),
-        volumes=[data, skills],
+        volumes=[data, assistant],
         entrypoint=server.command(settings, server.token(scope, metadata["agentos.nonce"])),
         network_policy=NetworkPolicy(
             defaultAction="deny",
@@ -188,5 +185,6 @@ def _fingerprint(settings: Settings) -> str:
         "sandbox": {**settings.sandbox.model_dump(), "egress": sorted(set(settings.sandbox.egress))},
         "pinned": settings.pinned,
         "mount": env.mount,
+        "assistant": home.ASSISTANT,
     }
     return sign(json.dumps(shape, sort_keys=True))[:32]

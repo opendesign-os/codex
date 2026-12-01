@@ -4,14 +4,11 @@ from typing import Any, Final
 from codex import CodexConfig
 from codex.app_server import AppServerTurnOptions
 from codex.protocol import types as protocol
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
-from agent.config.standard import Assistant, Gateway, Permission, Sandbox, Server, Tool
+from agent.config.standard import Assistant, Gateway, Permission, Sandbox, Tool
 
 SERVICE: Final = "codex"
-STANDARD: Final = frozenset(
-    {"model", "model_reasoning_effort", "approval_policy", "sandbox_mode", "developer_instructions", "mcp_servers"}
-)
 POLICIES: Final[dict[Permission, tuple[str, str, dict[str, Any]]]] = {
     Permission.AUTO: ("never", "danger-full-access", {"type": "dangerFullAccess"}),
     Permission.EDIT: ("on-request", "workspace-write", {"type": "workspaceWrite", "networkAccess": True}),
@@ -23,7 +20,6 @@ POLICIES: Final[dict[Permission, tuple[str, str, dict[str, Any]]]] = {
 class Extension(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    config: dict[str, Any] = Field(default_factory=dict[str, Any])
     review: protocol.ReviewTarget | None = None
 
 
@@ -55,19 +51,13 @@ class Settings:
 
 def adapt(assistant: Assistant) -> Settings:
     extension = Extension.model_validate(assistant.extensions.get(SERVICE, {}))
-    if overlap := STANDARD & extension.config.keys():
-        raise ValueError(f"extensions.codex.config sets {', '.join(sorted(overlap))}: use the standard fields")
     approval, sandbox, policy = POLICIES[assistant.permission]
-    config: dict[str, Any] = {**extension.config, "approval_policy": approval, "sandbox_mode": sandbox}
+    config: dict[str, Any] = {"approval_policy": approval, "sandbox_mode": sandbox}
     turn: dict[str, Any] = {"approval_policy": approval, "sandbox_policy": policy}
     if assistant.model.name:
         config["model"] = turn["model"] = assistant.model.name
     if assistant.model.effort:
         config["model_reasoning_effort"] = turn["effort"] = assistant.model.effort
-    if assistant.instructions:
-        config["developer_instructions"] = assistant.instructions
-    if assistant.mcp:
-        config["mcp_servers"] = {name: _server(server) for name, server in assistant.mcp.items()}
     if assistant.output is not None:
         turn["output_schema"] = assistant.output
     return Settings(
@@ -79,12 +69,6 @@ def adapt(assistant: Assistant) -> Settings:
         tools=[_tool(tool) for tool in assistant.tools],
         review=extension.review,
     )
-
-
-def _server(server: Server) -> dict[str, Any]:
-    if server.url is not None:
-        return {"url": server.url} | ({"http_headers": dict(server.headers)} if server.headers else {})
-    return {"command": server.command, "args": list(server.args)} | ({"env": dict(server.env)} if server.env else {})
 
 
 def _tool(tool: Tool) -> protocol.DynamicToolSpec:

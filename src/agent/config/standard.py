@@ -1,8 +1,8 @@
 import re
 from enum import StrEnum
-from typing import Annotated, Any, Self
+from typing import Annotated, Any
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, SecretStr, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, SecretStr
 
 
 class _Strict(BaseModel):
@@ -51,20 +51,6 @@ class Sandbox(_Strict):
     resident: bool = False
 
 
-class Server(_Strict):
-    url: str | None = None
-    headers: dict[str, str] = Field(default_factory=dict[str, str])
-    command: str | None = None
-    args: list[str] = Field(default_factory=list[str])
-    env: dict[str, str] = Field(default_factory=dict[str, str])
-
-    @model_validator(mode="after")
-    def _transport(self) -> Self:
-        if (self.url is None) == (self.command is None):
-            raise ValueError("an MCP server has a url or a command, not both")
-        return self
-
-
 class Tool(_Strict):
     name: str
     description: str = ""
@@ -75,9 +61,7 @@ class Assistant(_Strict):
     gateway: Gateway
     model: Model = Field(default_factory=Model)
     permission: Permission = Permission.AUTO
-    instructions: str | None = None
     sandbox: Sandbox = Field(default_factory=Sandbox)
-    mcp: dict[str, Server] = Field(default_factory=dict[str, Server])
     tools: list[Tool] = Field(default_factory=list[Tool])
     output: dict[str, Any] | None = None
     extensions: dict[str, dict[str, Any]] = Field(default_factory=dict[str, dict[str, Any]])

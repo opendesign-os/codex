@@ -11,7 +11,7 @@
 | `src/agent/graph.py` | 图：打开会话、跟进 turn、人工介入 |
 | `src/agent/auth.py` | `x-api-key` 鉴权 |
 | `src/agent/config/` | `env` 环境变量，`standard` 通用 assistant 配置，`adapter` 把它转成 Codex 的设置 |
-| `src/agent/sandbox/` | `lifecycle` 沙箱的获取与续期，`server` 沙箱里的 app-server，`workspace` 工作区，`crypto` 签名 |
+| `src/agent/sandbox/` | `lifecycle` 沙箱的获取与续期，`server` 沙箱里的 app-server，`workspace` 工作区，`home` 把 assistant 目录同步进 Codex 的 home（`home_sync` 在沙箱里执行），`crypto` 签名 |
 | `src/agent/session/` | `stream` 转发 Codex 事件，`human` 人工介入，`content` 消息内容 |
 
 ## 本机运行
@@ -35,7 +35,7 @@ uv run zorvex dev --port 2027 --no-db-check
 | `DATABASE_URI`、`REDIS_URI` | 必填 | Zorvex 的 PostgreSQL 和 Redis |
 | `API_KEY` | 必填 | 调用 API 的密钥，至少 32 位，可以用 `openssl rand -hex 32` 生成 |
 | `OPEN_SANDBOX_API_KEY` | 必填 | OpenSandbox server 的 key，也用来签发沙箱里 app-server 的 token |
-| `SANDBOX_MOUNT_PATH` | 必填 | skills 根目录，沙箱把 `<path>/.agent/skills/<assistant_id>` 只读挂到 `/etc/codex/skills`；可以写 Windows 路径 |
+| `SANDBOX_MOUNT_PATH` | 必填 | assistant 目录的根，沙箱把 `<path>/.agent/<assistant_id>` 只读挂到 `/etc/codex`，见「assistant 目录」；可以写 Windows 路径 |
 | `OPEN_SANDBOX_DOMAIN` | `localhost:8080` | OpenSandbox server 的地址 |
 | `SANDBOX_IDLE` | `PT1H` | 非常驻沙箱在最后一次运行后保留多久，ISO 8601 时长 |
 | `SANDBOX_RETENTION` | `P7D` | 线程的会话和工作区在最后一次运行后保留多久 |
@@ -48,16 +48,15 @@ uv run zorvex dev --port 2027 --no-db-check
 ## Assistant 配置
 
 assistant 的 context 是一份通用格式，claude、deepagent 等服务共用，各服务用自己的适配器转换（本服务见
-`src/agent/config/adapter.py`）。只有 `gateway` 必填，未列出的字段会被拒绝。
+`src/agent/config/adapter.py`）。只有 `gateway` 必填，未列出的字段会被拒绝。指令、MCP 和 Codex 的其他设置不在 context 里，放在
+「assistant 目录」。
 
 | 字段 | 说明 |
 |---|---|
 | `gateway` | 兼容 OpenAI 的模型端点：`url`（如 `https://api.openai.com/v1`）和 `key`。Codex 走 Responses API，不设 `model.name` 时从 `GET /models` 选模型 |
 | `model` | `name` 模型，`effort` 推理强度，如 `low`、`medium`、`high` |
 | `permission` | 授权模式，默认 `auto`，见下文 |
-| `instructions` | 追加给 Codex 的指令 |
 | `sandbox` | `cpu`、`memory` 上限，默认 `1`、`2Gi`；`egress` 除网关外可访问的主机，默认没有；`resident` 是否常驻，默认 `false` |
-| `mcp` | MCP server，按名称：`{"url", "headers"}` 或 `{"command", "args", "env"}` |
 | `tools` | 客户端工具：`{"name", "description", "parameters"}`，`parameters` 是 JSON Schema |
 | `output` | 最终回答遵循的 JSON Schema |
 | `extensions` | 各服务专属的配置，按服务名分开，本服务只读 `extensions.codex` |
@@ -76,10 +75,9 @@ Codex 自己的沙箱在 OpenSandbox 里起不来，所以 `edit`、`ask` 下命
 
 ### codex 扩展
 
-- `extensions.codex.config`：标准字段之外的 Codex `config.toml` 设置，如 `{"web_search": "live"}`；和标准字段重叠的键会被拒绝。
-- `extensions.codex.review`：把这一轮跑成代码审查，值是审查目标：`{"type": "uncommittedChanges"}`、
-  `{"type": "baseBranch", "branch": "..."}`、`{"type": "commit", "sha": "..."}` 或 `{"type": "custom", "instructions": "..."}`。
-  用户消息的内容不发给 Codex，审查结论写进对话。
+`extensions.codex.review`：把这一轮跑成代码审查，值是审查目标：`{"type": "uncommittedChanges"}`、
+`{"type": "baseBranch", "branch": "..."}`、`{"type": "commit", "sha": "..."}` 或 `{"type": "custom", "instructions": "..."}`。
+用户消息的内容不发给 Codex，审查结论写进对话。
 
 ### 按次覆盖与沙箱
 
@@ -94,8 +92,8 @@ Codex 自己的沙箱在 OpenSandbox 里起不来，所以 `edit`、`ask` 下命
 
 ### 创建与修改
 
-用 API 创建 assistant，再建好它的 skills 目录，否则沙箱挂载失败。改配置用 `PATCH /assistants/<assistant_id>`，`context` 要
-带全，它整个替换旧的。
+用 API 创建 assistant，再建好它的 assistant 目录，否则沙箱挂载失败。改配置用 `PATCH /assistants/<assistant_id>`，`context`
+要带全，它整个替换旧的。
 
 ```bash
 curl -s http://127.0.0.1:2027/assistants -H 'x-api-key: <API_KEY>' -H 'Content-Type: application/json' -d '{
@@ -105,11 +103,10 @@ curl -s http://127.0.0.1:2027/assistants -H 'x-api-key: <API_KEY>' -H 'Content-T
     "gateway": {"url": "https://gateway.example.com/v1", "key": "sk-..."},
     "model": {"name": "gpt-5.6"},
     "permission": "ask",
-    "sandbox": {"egress": ["mcp.example.com"], "resident": true},
-    "mcp": {"docs": {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer <token>"}}}
+    "sandbox": {"egress": ["mcp.example.com"], "resident": true}
   }
 }'
-mkdir -p <SANDBOX_MOUNT_PATH>/.agent/skills/<assistant_id>
+mkdir -p <SANDBOX_MOUNT_PATH>/.agent/<assistant_id>
 ```
 
 系统 assistant `codex` 属于服务端，在数据库里配置，每次修改在 `codex.assistant_versions` 里新增一个版本：
@@ -133,13 +130,74 @@ WHERE graph_id = 'codex' AND user_id = 'system';
 COMMIT;
 ```
 
+## assistant 目录
+
+每个 assistant 的 skills、MCP、插件和 AGENTS.md 放在宿主机的 `<SANDBOX_MOUNT_PATH>/.agent/<assistant_id>/` 里，沙箱把它只读挂到
+`/etc/codex`。目录要在第一次运行前建好，里面的文件都可以没有。
+
+```
+<SANDBOX_MOUNT_PATH>/.agent/<assistant_id>/
+├─ config.toml                       Codex 设置：[mcp_servers.<name>]、web_search 等
+├─ AGENTS.md                         给 Codex 的指令
+├─ skills/<skill>/SKILL.md
+├─ .agents/plugins/marketplace.json  插件清单
+└─ plugins/<plugin>/                 插件：.codex-plugin/plugin.json，以及 skills/、.mcp.json
+```
+
+| 文件 | Codex 怎么用 |
+|---|---|
+| `config.toml` | 作为 Codex 的系统级配置；服务按 assistant context 设的项（模型、授权模式、网关）优先于它 |
+| `AGENTS.md` | 每次运行前，Codex home 里的 `AGENTS.md` 链接到它 |
+| `skills/` | 作为 Codex 的 admin 级 skill 目录 |
+| `marketplace.json`、`plugins/` | 每次运行前把清单里的插件装进卷里的 Codex home：新插件装上，`plugin.json` 的 `version` 变了重装，从清单删掉的卸载 |
+
+改动在之后新建的线程里生效，不用重建沙箱。插件改了内容要同时改 `version`，否则不会重装。同步出错时运行失败，错误里是出错的文件或
+`codex plugin` 命令的输出。
+
 ### MCP
 
-- 沙箱镜像里只有 Python、git、curl 和 Codex，`npx`、`uvx` 启动的 stdio server 起不来，要用就先装进 `docker-compose.yml` 的沙箱镜像。
-- server 的主机要加进 `sandbox.egress`。
-- `headers` 里的 token 会进入沙箱，由 Codex 自己带上；网关的 key 不会，沙箱里只有占位符，由 OpenSandbox 的 Credential Vault
+写在 `config.toml` 里，格式就是 Codex 的 `config.toml`：
+
+```toml
+[mcp_servers.docs]
+url = "https://mcp.example.com/mcp"
+http_headers = { Authorization = "Bearer <token>" }
+
+[mcp_servers.local]
+command = "my-mcp"
+args = ["--stdio"]
+```
+
+- 整个目录挂在沙箱里，Codex 能读到文件里的 token。网关的 key 不在沙箱里，沙箱里只有占位符，由 OpenSandbox 的 Credential Vault
   在发往网关的请求上换成真的。
+- server 的主机要加进 assistant 的 `sandbox.egress`，插件里的 MCP server 也一样。
+- 沙箱镜像里只有 Python、git、curl 和 Codex，`npx`、`uvx` 启动的 stdio server 起不来，要用就先装进 `docker-compose.yml` 的沙箱镜像。
 - 线程里的工具名是 `mcp__<server>__<tool>`。
+
+### 插件
+
+`.agents/plugins/marketplace.json` 列出要装的插件，`path` 相对 assistant 目录。`name` 随意；不要在 `config.toml` 里写
+`[marketplaces.*]`，服务会自己登记。
+
+```json
+{
+  "name": "assistant",
+  "plugins": [
+    {
+      "name": "docs",
+      "source": {"source": "local", "path": "./plugins/docs"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+      "category": "Productivity"
+    }
+  ]
+}
+```
+
+`plugins/docs/.codex-plugin/plugin.json`，插件里的 `.mcp.json` 写成 `{"mcpServers": {"<name>": {...}}}`：
+
+```json
+{"name": "docs", "version": "1.0.0", "description": "...", "skills": "./skills/", "mcpServers": "./.mcp.json"}
+```
 
 ## 输入与输出
 

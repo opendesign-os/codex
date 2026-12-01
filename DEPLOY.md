@@ -25,7 +25,7 @@ PSQL='psql postgresql://<用户>:<密码>@127.0.0.1:5432/<库>'
 PSQL='docker exec -i <PostgreSQL 容器名> psql -U <用户> -d <库>'
 
 $PSQL -c 'CREATE SCHEMA codex;'
-sudo mkdir -p /srv/codex/.agent/skills
+sudo mkdir -p /srv/codex/.agent
 openssl rand -hex 32   # API_KEY
 openssl rand -hex 32   # OPEN_SANDBOX_API_KEY
 
@@ -47,7 +47,12 @@ BUILD_PROXY=
 ```
 
 `COMPOSE_PROFILES=server` 必填，否则不启动 codex；不要设 `CODEX_VERSION`。服务器能直接访问外网时 `BUILD_PROXY` 留空。值里有
-`$` 的用单引号括起来。
+`$` 的用单引号括起来。数据库密码里有 `@`、`:`、`/`、`#`、`?`、`%` 等字符时，写进 `DATABASE_URI` 前要做百分号编码（如 `@` 写成
+`%40`），在服务器上用这条命令生成，输入不回显：
+
+```bash
+python3 -c "import getpass, urllib.parse; print(urllib.parse.quote(getpass.getpass('密码: '), safe=''))"
+```
 
 ## 用 Docker Compose 部署
 
@@ -118,15 +123,15 @@ curl -s https://codex.example.com/ok
 ## 配置系统 assistant
 
 用 README「创建与修改」里的 SQL 给系统 assistant 写入 `gateway` 等字段（`gateway.url` 要是服务器能访问的地址），用 `$PSQL`
-执行；再按它的 id 建 skills 目录：
+执行；再按它的 id 建 assistant 目录：
 
 ```bash
 ID=$($PSQL -tAc "SELECT assistant_id FROM codex.assistant WHERE graph_id = 'codex' AND user_id = 'system'")
-sudo mkdir -p /srv/codex/.agent/skills/$ID
+sudo mkdir -p /srv/codex/.agent/$ID
 ```
 
-每个 assistant 的 skills 放在 `/srv/codex/.agent/skills/<assistant_id>/` 下，一个 skill 一个子目录，里面是它的 `SKILL.md`。
-skills 由别的程序写到其他目录时，把 `SANDBOX_MOUNT_PATH` 填成那个目录，结构不变。
+每个 assistant 的 skills、MCP（`config.toml`）、插件和 `AGENTS.md` 放在 `/srv/codex/.agent/<assistant_id>/` 下，结构见
+README「assistant 目录」。这些文件由别的程序写到其他目录时，把 `SANDBOX_MOUNT_PATH` 填成那个目录，结构不变。
 
 ## 验证
 
@@ -143,6 +148,8 @@ curl -s http://127.0.0.1:2027/runs/wait -H 'x-api-key: <API_KEY>' -H 'Content-Ty
 
 - **API**：除 `/ok` 和 `/info` 外，请求都要带正确的 `x-api-key`。2027 端口不要直接对公网开放，在前面加 HTTPS 反向代理。
 - **密钥**：`.env` 的权限设为 600。assistant 的 context 连同网关 key 以明文存在数据库里，数据库的访问权限和备份要严格控制。
+- **assistant 目录**：整个挂进沙箱，`config.toml` 里的 MCP token 对 Codex 可见。能写这个目录就能改这个 assistant 的 Codex 设置，
+  写权限要控制。
 
 ## 运维
 
@@ -150,11 +157,38 @@ curl -s http://127.0.0.1:2027/runs/wait -H 'x-api-key: <API_KEY>' -H 'Content-Ty
 |---|---|
 | 日志 | `docker compose logs -f codex`、`docker compose logs -f opensandbox-server`，单个沙箱用 `docker logs <container>` |
 | 重启 | `docker compose restart codex` |
-| 备份 | `pg_dump --schema=codex`，以及每个 assistant 的卷 `agentos-codex-<assistant_id>` |
+| 备份 | `pg_dump --schema=codex`，每个 assistant 的卷 `agentos-codex-<assistant_id>`，以及 `/srv/codex/.agent` |
 
 - 重启或重新部署 codex 时，进行中的运行有 30 秒收尾，没完成的放回队列，重启后重新开始；等待答复的请求保存在沙箱里，不受影响。
 - `uv.lock` 里的 `openai-codex-cli-bin` 升级后，`docker-compose.yml` 里 `CODEX_VERSION` 的默认值要跟着改。旧镜像的沙箱会在下次
   运行时被替换，卷里的工作区和会话保留，其中等待答复的请求丢失。
+
+## 从 skills 目录升级
+
+旧版只挂载 `<SANDBOX_MOUNT_PATH>/.agent/skills/<assistant_id>`，MCP、指令和 Codex 的其他设置写在 assistant 的 context 里
+（`mcp`、`instructions`、`extensions.codex.config`）。新版都改放 assistant 目录，context 里还带着这些字段的 assistant 运行会失败。
+部署新版前：
+
+1. 把 skills 挪进各自的 assistant 目录：
+
+   ```bash
+   cd /srv/codex/.agent
+   for d in skills/*/; do id=$(basename "$d"); sudo mkdir -p "$id" && sudo mv "$d" "$id/skills"; done
+   sudo rmdir skills
+   ```
+
+2. 找出 context 里还有旧字段的 assistant：
+
+   ```bash
+   $PSQL -c "SELECT assistant_id, name FROM codex.assistant
+             WHERE context ?| array['mcp', 'instructions'] OR context #> '{extensions,codex}' ? 'config'"
+   ```
+
+   `mcp` 的每一项写成 `config.toml` 的 `[mcp_servers.<name>]`（`headers` 改叫 `http_headers`），`instructions` 写进
+   `AGENTS.md`，`extensions.codex.config` 的键写进 `config.toml`；再用 `PATCH /assistants/<assistant_id>` 去掉这些字段，系统
+   assistant 用 README「创建与修改」里的 SQL。
+
+部署后每个 assistant 的沙箱在下一次运行时换成新的：正在进行的运行被打断，等待答复的请求丢失，卷里的工作区和会话保留。
 
 ## 排障
 
@@ -166,8 +200,11 @@ curl -s http://127.0.0.1:2027/runs/wait -H 'x-api-key: <API_KEY>' -H 'Content-Ty
 | 启动日志里有 `API_KEY` 的校验错误 | `API_KEY` 至少 32 位。 |
 | 请求返回 401 `Missing or invalid x-api-key header` | 请求头带上 `x-api-key: <API_KEY>`。 |
 | 连不上数据库或 Redis | `DATABASE_URI` 和 `REDIS_URI` 要写宿主机能访问的地址。 |
+| 启动日志里有 `failed to resolve host '<一段字符>@<主机>'` | 数据库密码里的 `@` 等字符没有编码，按「准备服务器」里的方法编码后重新部署。 |
 | 运行报 `SandboxApiException`，OpenSandbox 日志里有 `images/<id>/json` 404 | 同一标签的沙箱镜像重建过。`docker rm -f` 旧的 `sandbox-<id>` 和 `sandbox-egress-<id>` 容器，下次运行会重建。 |
-| 沙箱启动时 `skills` 挂载失败 | 先建好 `SANDBOX_MOUNT_PATH` 下这个 assistant 的 skills 目录。 |
+| 沙箱启动时 `assistant` 挂载失败 | 先建好 `SANDBOX_MOUNT_PATH/.agent/<assistant_id>`。 |
+| 运行报 `Syncing the assistant directory into Codex's home failed` | 按报错改 assistant 目录，多半是 `marketplace.json` 或 `plugin.json` 写错了、`path` 指向的插件不存在。 |
+| 运行报 `mcp`、`instructions` 或 `config` 的 `Extra inputs are not permitted` | assistant 的 context 还带着旧字段，按「从 skills 目录升级」移走。 |
 | 沙箱一直不就绪，egress sidecar 的就绪检查失败 | 检查 `docker-compose.yml` 里 opensandbox-server 的 `extra_hosts` 和 `host_ip`。 |
 | 发往 `127.0.0.1` 的请求走了代理 | 设了 `HTTP_PROXY` 或 `HTTPS_PROXY` 时，加上 `NO_PROXY=127.0.0.1,localhost`。 |
 | 运行因连接网关出错而中止 | 服务器要能访问 `gateway.url` 的主机；Codex 要访问的其他主机加进 `sandbox.egress`。 |

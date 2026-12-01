@@ -20,7 +20,7 @@ from opensandbox import Sandbox
 
 from agent.config.adapter import Settings, adapt
 from agent.config.standard import Assistant
-from agent.sandbox import lifecycle, workspace
+from agent.sandbox import home, lifecycle, workspace
 from agent.session import content, human, stream
 
 
@@ -108,6 +108,7 @@ async def run(state: State, runtime: Runtime[Assistant]) -> dict[str, Any]:
     lease = await lifecycle.acquire(runtime.server_info.assistant_id, settings)
     async with lifecycle.connect(lease) as client:
         space = await workspace.prepare(lease.sandbox, thread)
+        await home.sync(lease.sandbox)
         relay = stream.Relay(client, human.Inbox(client, prompt.answers), prompt.id)
         runner = Runner(client, lease.sandbox, settings, space, head)
         codex = await runner.open(state.get("session"))
