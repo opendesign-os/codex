@@ -1,4 +1,5 @@
 import uuid
+from dataclasses import dataclass
 from typing import Annotated, Any, NotRequired, TypedDict
 
 from codex.app_server import (
@@ -18,8 +19,10 @@ from langgraph.graph import END, START, StateGraph, add_messages
 from langgraph.runtime import Runtime
 from opensandbox import Sandbox
 
-from agent import content, human, sandbox, stream, workspace
-from agent.context import Context
+from agent.config.adapter import Settings, adapt
+from agent.config.standard import Assistant
+from agent.sandbox import lifecycle, workspace
+from agent.session import content, human, stream
 
 
 class Input(TypedDict):
@@ -32,32 +35,89 @@ class State(Input):
     turn: NotRequired[human.Turn | None]
 
 
-async def run(state: State, runtime: Runtime[Context]) -> dict[str, Any]:
-    context = runtime.context
+@dataclass(frozen=True)
+class Prompt:
+    id: str
+    message: HumanMessage | None
+    paused: human.Turn | None
+
+    @property
+    def answers(self) -> list[human.Answer]:
+        return self.paused["answers"] if self.paused else []
+
+
+@dataclass(frozen=True)
+class Runner:
+    client: AsyncAppServerClient
+    sandbox: Sandbox
+    settings: Settings
+    workspace: workspace.Workspace
+    head: str | None
+
+    async def open(self, session: str | None) -> AsyncAppServerThread:
+        found = await self.read(session) if session else None
+        if found is not None and found.cwd.root != self.workspace.path:
+            await workspace.copy(self.sandbox, found.cwd.root, self.workspace.path)
+            return await self.fork(found)
+        if found is not None and self.workspace.existed:
+            if _diverged(found, self.head):
+                return await self.fork(found)
+            options = AppServerThreadResumeOptions(cwd=self.workspace.path, config=self.settings.config)
+            return await self.client.resume_thread(found.id, options)
+        options = AppServerThreadStartOptions(
+            cwd=self.workspace.path, config=self.settings.config, dynamic_tools=list(self.settings.tools)
+        )
+        return await self.client.start_thread(options)
+
+    async def read(self, session: str) -> protocol.Thread | None:
+        try:
+            return await self.client.read_thread(session, include_turns=True)
+        except AppServerRpcError:
+            return None
+
+    async def fork(self, source: protocol.Thread) -> AsyncAppServerThread:
+        origin = await self.client.resume_thread(source.id)
+        options = AppServerThreadForkOptions(
+            cwd=self.workspace.path, config=self.settings.config, last_turn_id=self.head
+        )
+        return await origin.fork(options)
+
+    async def follow(self, thread: AsyncAppServerThread, prompt: Prompt) -> AsyncTurnStream | None:
+        current = stream.active(thread)
+        if prompt.paused and current and current.id == prompt.paused["id"]:
+            return stream.attach(self.client, thread, current)
+        if current:
+            await stream.abandon(self.client, thread.id, current)
+        if prompt.message is None:
+            return None
+        if self.settings.review is not None:
+            return await thread.review(target=self.settings.review)
+        options = self.settings.options(prompt.id, thread.snapshot.model)
+        return await thread.run(content.inputs(prompt.message.content), options)
+
+
+async def run(state: State, runtime: Runtime[Assistant]) -> dict[str, Any]:
+    settings = adapt(runtime.context)
     configurable = get_config().get("configurable")
     if configurable is None:
         raise RuntimeError("A Codex run needs its thread and assistant in the config")
-    thread: str = configurable["thread_id"]
-    scope: str = configurable["assistant_id"]
-    paused = _paused(state.get("turn"), state["messages"])
-    asked, prompt = (paused["prompt"], None) if paused else _prompt(state["messages"])
-    answers = paused["answers"] if paused else []
+    prompt = _prompt(state)
     head = state.get("head")
-    transcript: list[AnyMessage] = []
     waiting: human.Turn | None = None
     reason: str | None = None
 
-    lease = await sandbox.acquire(scope, context)
-    async with sandbox.connect(lease) as client:
-        cwd, existed = await workspace.prepare(lease.sandbox, thread)
-        inbox = human.Inbox(client, answers)
-        codex = await _open(client, lease.sandbox, state.get("session"), head, cwd, existed, context)
-        turn = await _follow(client, codex, paused, asked, prompt, context)
+    lease = await lifecycle.acquire(configurable["assistant_id"], settings)
+    async with lifecycle.connect(lease) as client:
+        space = await workspace.prepare(lease.sandbox, configurable["thread_id"])
+        relay = stream.Relay(client, human.Inbox(client, prompt.answers), prompt.id)
+        runner = Runner(client, lease.sandbox, settings, space, head)
+        codex = await runner.open(state.get("session"))
+        turn = await runner.follow(codex, prompt)
         if turn is None:
             reason = "the turn waiting for an answer is no longer running"
         else:
             try:
-                outcome = await stream.relay(client, turn, inbox, transcript, asked)
+                outcome = await relay.run(turn)
             except AppServerTurnError as error:
                 reason = str(error)
             else:
@@ -65,8 +125,9 @@ async def run(state: State, runtime: Runtime[Context]) -> dict[str, Any]:
                     reason = stream.failure(outcome)
                     head = outcome.id
                 else:
-                    waiting = human.Turn(id=turn.turn_id, prompt=asked, request=outcome, answers=answers)
+                    waiting = human.Turn(id=turn.turn_id, prompt=prompt.id, request=outcome, answers=prompt.answers)
 
+    transcript = relay.transcript
     if reason:
         transcript.append(AIMessage(id=str(uuid.uuid4()), content=f"Codex stopped: {reason}"))
     return {"session": codex.id, "head": head, "messages": transcript, "turn": waiting}
@@ -84,83 +145,25 @@ def route(state: State) -> str:
     return "human" if turn and turn["request"] else END
 
 
-async def _open(
-    client: AsyncAppServerClient,
-    box: Sandbox,
-    session: str | None,
-    head: str | None,
-    cwd: str,
-    existed: bool,
-    context: Context,
-) -> AsyncAppServerThread:
-    found = await _read(client, session) if session else None
-    if found is not None and found.cwd.root != cwd:
-        await workspace.copy(box, found.cwd.root, cwd)
-        return await _fork(client, found, head, cwd, context)
-    if found is not None and existed:
-        if _diverged(found, head):
-            return await _fork(client, found, head, cwd, context)
-        options = AppServerThreadResumeOptions(cwd=cwd, config=context.codex)
-        return await client.resume_thread(found.id, options)
-    options = AppServerThreadStartOptions(cwd=cwd, config=context.codex, dynamic_tools=list(context.tools))
-    return await client.start_thread(options)
-
-
-async def _read(client: AsyncAppServerClient, session: str) -> protocol.Thread | None:
-    try:
-        return await client.read_thread(session, include_turns=True)
-    except AppServerRpcError:
-        return None
-
-
 def _diverged(thread: protocol.Thread, head: str | None) -> bool:
     ids = [turn.id for turn in thread.turns]
     after = thread.turns[ids.index(head) + 1 :] if head in ids else thread.turns
     return head is not None and any(turn.status.root == "completed" for turn in after)
 
 
-async def _fork(
-    client: AsyncAppServerClient, source: protocol.Thread, head: str | None, cwd: str, context: Context
-) -> AsyncAppServerThread:
-    origin = await client.resume_thread(source.id)
-    return await origin.fork(AppServerThreadForkOptions(cwd=cwd, config=context.codex, last_turn_id=head))
-
-
-async def _follow(
-    client: AsyncAppServerClient,
-    codex: AsyncAppServerThread,
-    paused: human.Turn | None,
-    asked: str,
-    prompt: HumanMessage | None,
-    context: Context,
-) -> AsyncTurnStream | None:
-    current = stream.active(codex)
-    if paused and current and current.id == paused["id"]:
-        return stream.attach(client, codex, current)
-    if current:
-        await stream.abandon(client, codex.id, current)
-    if prompt is None:
-        return None
-    if context.review is not None:
-        return await codex.review(target=context.review)
-    options = context.turn.model_copy(update={"client_user_message_id": asked})
-    return await codex.run(content.inputs(prompt.content), options)
-
-
-def _paused(turn: human.Turn | None, messages: list[AnyMessage]) -> human.Turn | None:
+def _prompt(state: State) -> Prompt:
+    messages, turn = state["messages"], state.get("turn")
     asked = [message.id for message in messages if isinstance(message, HumanMessage)]
-    return turn if turn and asked and asked[-1] == turn["prompt"] else None
-
-
-def _prompt(messages: list[AnyMessage]) -> tuple[str, HumanMessage]:
+    if turn and asked and asked[-1] == turn["prompt"]:
+        return Prompt(id=turn["prompt"], message=None, paused=turn)
     latest = messages[-1] if messages else None
     if not isinstance(latest, HumanMessage) or latest.id is None:
         raise ValueError("Codex acts on the thread's latest message, which must be a user message")
-    return latest.id, latest
+    return Prompt(id=latest.id, message=latest, paused=None)
 
 
 graph = (
-    StateGraph(State, input_schema=Input, context_schema=Context)
+    StateGraph(State, input_schema=Input, context_schema=Assistant)
     .add_node("codex", run)  # pyright: ignore[reportUnknownMemberType]
     .add_node("human", answer)  # pyright: ignore[reportUnknownMemberType]
     .add_edge(START, "codex")

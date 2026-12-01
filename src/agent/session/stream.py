@@ -13,7 +13,7 @@ from langgraph.config import get_stream_writer
 from langgraph.graph.message import push_message
 from pydantic import BaseModel
 
-from agent import content, human
+from agent.session import content, human
 
 
 @dataclass(frozen=True)
@@ -65,6 +65,66 @@ class Usage:
                 return
 
 
+@dataclass
+class Relay:
+    client: AsyncAppServerClient
+    inbox: human.Inbox
+    prompt: str
+    transcript: list[AnyMessage] = field(default_factory=list[AnyMessage])
+
+    async def run(self, turn: AsyncTurnStream) -> protocol.Turn | human.Request:
+        write = get_stream_writer()
+        started: dict[str, dict[str, Any]] = {}
+        streamed: set[str] = set()
+        processes: set[str] = set()
+        usage = Usage()
+        try:
+            async with aclosing(_events(turn, self.inbox)) as events:
+                async for event in events:
+                    if not isinstance(event, BaseModel):
+                        return event
+                    write(event.model_dump(mode="json", by_alias=True, exclude_none=True))
+                    match event:
+                        case protocol.ItemAgentMessageDeltaNotification(params=params):
+                            streamed.add(params.itemId)
+                            _emit(AIMessageChunk(id=params.itemId, content=params.delta))
+                        case protocol.ItemReasoningSummaryTextDeltaNotification(params=params):
+                            streamed.add(params.itemId)
+                            _emit(
+                                AIMessageChunk(
+                                    id=params.itemId, content=[_reasoning(params.delta, params.summaryIndex)]
+                                )
+                            )
+                        case protocol.ThreadTokenUsageUpdatedNotificationModel(params=params):
+                            usage.update(params.tokenUsage)
+                        case protocol.ItemStartedNotificationModel(params=params):
+                            processes.update(_processes(params.item))
+                            if tool := parse(params.item):
+                                started[tool.id] = tool.args
+                                _emit(tool.call())
+                        case protocol.ItemCompletedNotificationModel(params=params):
+                            processes.update(_processes(params.item))
+                            if tool := parse(params.item):
+                                if started.pop(tool.id, None) != tool.args:
+                                    _emit(tool.call())
+                                _emit(tool.result())
+                                self.transcript.extend((tool.call(), tool.result()))
+                            elif message := _message(params.item, self.prompt):
+                                if message.id not in streamed:
+                                    _emit(message)
+                                self.transcript.append(message)
+                        case protocol.TurnCompletedNotificationModel(params=params):
+                            usage.attach(self.transcript)
+                            return params.turn
+                        case _:
+                            pass
+        except BaseException:
+            with suppress(Exception):
+                await asyncio.wait_for(_stop(self.client, turn.thread_id, turn.turn_id, processes), 10)
+            raise
+        raise RuntimeError("Codex's turn ended without completing")
+
+
 def active(thread: AsyncAppServerThread) -> protocol.Turn | None:
     return next((turn for turn in thread.snapshot.turns if turn.status.root == "inProgress"), None)
 
@@ -77,61 +137,6 @@ def attach(client: AsyncAppServerClient, thread: AsyncAppServerThread, turn: pro
 
 async def abandon(client: AsyncAppServerClient, thread: str, turn: protocol.Turn) -> None:
     await _stop(client, thread, turn.id, {process for item in turn.items for process in _processes(item)})
-
-
-async def relay(
-    client: AsyncAppServerClient,
-    turn: AsyncTurnStream,
-    inbox: human.Inbox,
-    transcript: list[AnyMessage],
-    prompt: str | None,
-) -> protocol.Turn | human.Request:
-    write = get_stream_writer()
-    started: dict[str, dict[str, Any]] = {}
-    streamed: set[str] = set()
-    processes: set[str] = set()
-    usage = Usage()
-    try:
-        async with aclosing(_events(turn, inbox)) as events:
-            async for event in events:
-                if not isinstance(event, BaseModel):
-                    return event
-                write(event.model_dump(mode="json", by_alias=True, exclude_none=True))
-                match event:
-                    case protocol.ItemAgentMessageDeltaNotification(params=params):
-                        streamed.add(params.itemId)
-                        _emit(AIMessageChunk(id=params.itemId, content=params.delta))
-                    case protocol.ItemReasoningSummaryTextDeltaNotification(params=params):
-                        streamed.add(params.itemId)
-                        _emit(AIMessageChunk(id=params.itemId, content=[_reasoning(params.delta, params.summaryIndex)]))
-                    case protocol.ThreadTokenUsageUpdatedNotificationModel(params=params):
-                        usage.update(params.tokenUsage)
-                    case protocol.ItemStartedNotificationModel(params=params):
-                        processes.update(_processes(params.item))
-                        if tool := parse(params.item):
-                            started[tool.id] = tool.args
-                            _emit(tool.call())
-                    case protocol.ItemCompletedNotificationModel(params=params):
-                        processes.update(_processes(params.item))
-                        if tool := parse(params.item):
-                            if started.pop(tool.id, None) != tool.args:
-                                _emit(tool.call())
-                            _emit(tool.result())
-                            transcript.extend((tool.call(), tool.result()))
-                        elif message := _message(params.item, prompt):
-                            if message.id not in streamed:
-                                _emit(message)
-                            transcript.append(message)
-                    case protocol.TurnCompletedNotificationModel(params=params):
-                        usage.attach(transcript)
-                        return params.turn
-                    case _:
-                        pass
-    except BaseException:
-        with suppress(Exception):
-            await asyncio.wait_for(_stop(client, turn.thread_id, turn.turn_id, processes), 10)
-        raise
-    raise RuntimeError("Codex's turn ended without completing")
 
 
 def failure(turn: protocol.Turn) -> str | None:
@@ -178,7 +183,7 @@ def parse(item: protocol.ThreadItem) -> Tool | None:
             return None
 
 
-def _message(item: protocol.ThreadItem, prompt: str | None) -> AnyMessage | None:
+def _message(item: protocol.ThreadItem, prompt: str) -> AnyMessage | None:
     match item.root:
         case protocol.AgentMessageThreadItem(id=key, text=str() as text) if text:
             return AIMessage(id=key, content=text)

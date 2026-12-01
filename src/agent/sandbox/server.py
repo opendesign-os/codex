@@ -5,23 +5,23 @@ from typing import Final
 import httpx
 from opensandbox import Sandbox
 
-from agent.context import Context
-from agent.crypto import sign
+from agent.config.adapter import Settings
+from agent.sandbox.crypto import sign
 
 PORT: Final = 8080
-PROVIDER: Final = "litellm"
-CREDENTIAL: Final = "LITELLM_API_KEY"
+PROVIDER: Final = "gateway"
+CREDENTIAL: Final = "OPENAI_API_KEY"
 
 
 def token(scope: str, nonce: str) -> str:
     return sign(f"codex-app-server:{scope}:{nonce}")
 
 
-def command(context: Context, scope: str, nonce: str) -> list[str]:
-    digest = hashlib.sha256(token(scope, nonce).encode()).hexdigest()
+def command(settings: Settings, secret: str) -> list[str]:
+    digest = hashlib.sha256(secret.encode()).hexdigest()
     listen = ["app-server", "--listen", f"ws://0.0.0.0:{PORT}"]
     auth = ["--ws-auth", "capability-token", "--ws-token-sha256", digest]
-    return ["codex", *_overrides(context), *listen, *auth]
+    return ["codex", *_overrides(settings), *listen, *auth]
 
 
 async def url(sandbox: Sandbox) -> str:
@@ -43,17 +43,18 @@ def _scheme(sandbox: Sandbox, plain: str) -> str:
     return f"{plain}s" if sandbox.connection_config.protocol == "https" else plain
 
 
-def _overrides(context: Context) -> list[str]:
-    base = str(context.base_url).rstrip("/")
+def _overrides(settings: Settings) -> list[str]:
+    base = str(settings.gateway.url).rstrip("/")
+    provider = f"model_providers.{PROVIDER}"
     config: dict[str, object] = {
         "model_provider": PROVIDER,
-        f"model_providers.{PROVIDER}.name": "LiteLLM",
-        f"model_providers.{PROVIDER}.base_url": base,
-        f"model_providers.{PROVIDER}.env_key": CREDENTIAL,
+        f"{provider}.name": PROVIDER,
+        f"{provider}.base_url": base,
+        f"{provider}.env_key": CREDENTIAL,
     }
-    if context.codex.model:
-        config["model"] = context.codex.model
+    if settings.pinned:
+        config["model"] = settings.config.model
     else:
-        config[f"model_providers.{PROVIDER}.model_catalog_url"] = f"{base}/models"
+        config[f"{provider}.model_catalog_url"] = f"{base}/models"
         config["features.api_key_model_discovery"] = True
     return [arg for key, value in config.items() for arg in ("--config", f"{key}={json.dumps(value)}")]

@@ -13,15 +13,14 @@ def _docker(path: str) -> str:
     return PurePosixPath("/run/desktop/mnt/host", windows.drive[0].lower(), *windows.parts[1:]).as_posix()
 
 
-class Settings(BaseModel):
+class Env(BaseModel):
     model_config = ConfigDict(frozen=True, str_strip_whitespace=True, hide_input_in_errors=True)
 
     token: SecretStr = Field(validation_alias="API_KEY", min_length=32)
-    domain: str = Field(validation_alias="OPEN_SANDBOX_DOMAIN")
     key: SecretStr = Field(validation_alias="OPEN_SANDBOX_API_KEY")
     mount: Annotated[str, AfterValidator(_docker)] = Field(validation_alias="SANDBOX_MOUNT_PATH")
-    idle: timedelta = Field(validation_alias="SANDBOX_IDLE")
-    retention: timedelta = Field(validation_alias="SANDBOX_RETENTION")
+    idle: timedelta = Field(default=timedelta(hours=1), validation_alias="SANDBOX_IDLE")
+    retention: timedelta = Field(default=timedelta(days=7), validation_alias="SANDBOX_RETENTION")
 
 
-settings = Settings.model_validate(dict(os.environ))
+env = Env.model_validate(dict(os.environ))

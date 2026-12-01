@@ -9,7 +9,7 @@ RUN addgroup --system app && adduser --system --ingroup app app
 
 FROM base AS builder
 
-COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /bin/uv
 
 ENV UV_PYTHON_DOWNLOADS=never
 
