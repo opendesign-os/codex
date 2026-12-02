@@ -1,8 +1,9 @@
 # codex
 
-把 Codex 做成 LangGraph 图 `codex`，由 [Zorvex](../zorvex) 提供服务。每个 assistant 一个 [OpenSandbox](https://github.com/alibaba/OpenSandbox)
-沙箱，沙箱里运行 `codex app-server`，由 [codex-python](https://github.com/gersmann/codex-python) 驱动。线程对应一个 Codex 会话，
-工作区是 `/data/workspace/<thread>`。一次运行把线程最新的用户消息作为一轮（turn）发给 Codex，回复和工具调用流式写回线程。
+把 Codex 做成 LangGraph 图 `codex`，由 [Zorvex](https://github.com/opendesign-os/zorvex) 提供服务。每个 assistant 一个
+[OpenSandbox](https://github.com/alibaba/OpenSandbox) 沙箱，沙箱里运行 `codex app-server`，由
+[codex-python](https://github.com/gersmann/codex-python) 驱动。线程对应一个 Codex 会话，工作区是 `/data/workspace/<thread>`。
+一次运行把线程最新的用户消息作为一轮（turn）发给 Codex，回复和工具调用流式写回线程。
 
 ## 代码结构
 
@@ -10,6 +11,7 @@
 |---|---|
 | `src/agent/graph.py` | 图：打开会话、跟进 turn、人工介入 |
 | `src/agent/auth.py` | `x-api-key` 鉴权 |
+| `src/agent/api.py` | 自定义接口：往 assistant 目录上传文件 |
 | `src/agent/config/` | `env` 环境变量，`standard` 通用 assistant 配置，`adapter` 把它转成 Codex 的设置 |
 | `src/agent/sandbox/` | `lifecycle` 沙箱的获取与续期，`server` 沙箱里的 app-server，`workspace` 工作区，`home` 把 assistant 目录同步进 Codex 的 home（`home_sync` 在沙箱里执行），`crypto` 签名 |
 | `src/agent/session/` | `stream` 转发 Codex 事件，`human` 人工介入，`content` 消息内容 |
@@ -17,16 +19,16 @@
 ## 本机运行
 
 数据在 PostgreSQL 的 `codex` schema 里，schema 要先建好（`CREATE SCHEMA codex;`），表由 Zorvex 启动时创建。本机开发时 Docker
-只跑 OpenSandbox server 和沙箱镜像，服务本身用 `zorvex dev` 跑：
+只跑 OpenSandbox server 和沙箱镜像，服务本身用 `zorvex dev` 跑，`--no-db-check` 让它直接用 `DATABASE_URI` 的数据库：
 
 ```bash
-cp .env.example .env
+cp .env.example .env    # 按「环境变量」填好
 docker compose up -d --build
 uv sync
 uv run zorvex dev --port 2027 --no-db-check
 ```
 
-服务器部署见 [DEPLOY.md](DEPLOY.md)。
+再按「创建与修改」配置 assistant。服务器部署见 [DEPLOY.md](DEPLOY.md)。
 
 ## 环境变量
 
@@ -35,10 +37,9 @@ uv run zorvex dev --port 2027 --no-db-check
 | `DATABASE_URI`、`REDIS_URI` | 必填 | Zorvex 的 PostgreSQL 和 Redis |
 | `API_KEY` | 必填 | 调用 API 的密钥，至少 32 位，可以用 `openssl rand -hex 32` 生成 |
 | `OPEN_SANDBOX_API_KEY` | 必填 | OpenSandbox server 的 key，也用来签发沙箱里 app-server 的 token |
-| `SANDBOX_MOUNT_PATH` | 必填 | assistant 目录的根，沙箱把 `<path>/.agent/<assistant_id>` 只读挂到 `/etc/codex`，见「assistant 目录」；可以写 Windows 路径 |
+| `SANDBOX_MOUNT_PATH` | 必填 | assistant 目录的根：服务把上传的文件写到 `<path>/.agent/<assistant_id>`，沙箱把它挂到 `/etc/codex`，Codex 可以读写，见「Codex 配置」；可以写 Windows 路径 |
 | `OPEN_SANDBOX_DOMAIN` | `localhost:8080` | OpenSandbox server 的地址 |
 | `SANDBOX_IDLE` | `PT1H` | 非常驻沙箱在最后一次运行后保留多久，ISO 8601 时长 |
-| `SANDBOX_RETENTION` | `P7D` | 线程的会话和工作区在最后一次运行后保留多久 |
 | `BUILD_PROXY` | 空 | 构建镜像用的 HTTP 代理；Docker Desktop 经 Clash 上网时填 `http://http.docker.internal:3128` |
 | `COMPOSE_PROFILES` | 空 | 设成 `server` 时，`docker compose up` 把本服务也作为容器启动 |
 
@@ -48,15 +49,18 @@ uv run zorvex dev --port 2027 --no-db-check
 ## Assistant 配置
 
 assistant 的 context 是一份通用格式，claude、deepagent 等服务共用，各服务用自己的适配器转换（本服务见
-`src/agent/config/adapter.py`）。只有 `gateway` 必填，未列出的字段会被拒绝。指令、MCP 和 Codex 的其他设置不在 context 里，放在
-「assistant 目录」。
+`src/agent/config/adapter.py`）。只有 `gateway` 必填，未列出的字段会被拒绝。指令、MCP 和 Codex 的其他设置不在 context 里，见
+「Codex 配置」。
+
+配置放在 context 而不是 `config.configurable`：LangGraph 0.6 起运行时配置由 `context_schema` 声明，`config_schema` 已弃用；
+context 按 `Assistant` 模型校验后交给图，`configurable` 是不校验的字典，还带着 `thread_id` 等服务端的键。
 
 | 字段 | 说明 |
 |---|---|
 | `gateway` | 兼容 OpenAI 的模型端点：`url`（如 `https://api.openai.com/v1`）和 `key`。Codex 走 Responses API，不设 `model.name` 时从 `GET /models` 选模型 |
 | `model` | `name` 模型，`effort` 推理强度，如 `low`、`medium`、`high` |
 | `permission` | 授权模式，默认 `auto`，见下文 |
-| `sandbox` | `cpu`、`memory` 上限，默认 `1`、`2Gi`；`egress` 除网关外可访问的主机，默认没有；`resident` 是否常驻，默认 `false` |
+| `sandbox` | `cpu`、`memory` 上限，默认 `1`、`2Gi`；`egress` 除网关外可访问的主机，默认没有；`resident` 是否常驻，默认 `false`；`secrets` MCP 用的 token，见「MCP」 |
 | `tools` | 客户端工具：`{"name", "description", "parameters"}`，`parameters` 是 JSON Schema |
 | `output` | 最终回答遵循的 JSON Schema |
 | `extensions` | 各服务专属的配置，按服务名分开，本服务只读 `extensions.codex` |
@@ -79,20 +83,16 @@ Codex 自己的沙箱在 OpenSandbox 里起不来，所以 `edit`、`ask` 下命
 `{"type": "baseBranch", "branch": "..."}`、`{"type": "commit", "sha": "..."}` 或 `{"type": "custom", "instructions": "..."}`。
 用户消息的内容不发给 Codex，审查结论写进对话。
 
-### 按次覆盖与沙箱
+### 按次覆盖
 
 - 运行时带的 `context` 按顶层字段覆盖 assistant 的：换模型带 `model`，换授权模式带 `permission`，结构化输出带 `output`，代码审查带
   `extensions`（它整个替换 assistant 的 `extensions`）。
+- `gateway` 和 `sandbox` 决定沙箱本身，只在 assistant 上设，见「沙箱」。
 - `tools` 只在 Codex 会话创建时生效。
-- `gateway`、`sandbox` 以及是否设了 `model.name` 决定沙箱本身：改了任何一项，下次运行换一个新沙箱，正在进行的运行被打断，卷里的
-  工作区和会话不受影响。这几项只在 assistant 上设。
-- 非常驻沙箱闲置 `SANDBOX_IDLE` 后停止，常驻沙箱一直运行，直到被替换或手动删除。
-- assistant 的 context 原样存在 Zorvex 的 `assistant.context` 列，包括 key，不加密；每次运行合并后的 context 存在 `run.context`，
-  Zorvex 开启静态加密时会加密。
 
 ### 创建与修改
 
-用 API 创建 assistant，再建好它的 assistant 目录，否则沙箱挂载失败。改配置用 `PATCH /assistants/<assistant_id>`，`context`
+用 API 创建 assistant，再用「文件上传」的接口往它的 assistant 目录放文件。改配置用 `PATCH /assistants/<assistant_id>`，`context`
 要带全，它整个替换旧的。
 
 ```bash
@@ -106,10 +106,10 @@ curl -s http://127.0.0.1:2027/assistants -H 'x-api-key: <API_KEY>' -H 'Content-T
     "sandbox": {"egress": ["mcp.example.com"], "resident": true}
   }
 }'
-mkdir -p <SANDBOX_MOUNT_PATH>/.agent/<assistant_id>
 ```
 
-系统 assistant `codex` 属于服务端，在数据库里配置，每次修改在 `codex.assistant_versions` 里新增一个版本：
+系统 assistant `codex` 属于服务端，不能用 API 改，在数据库里配置；它的 id 由图名派生，固定是
+`f8f5e886-a5d1-5e80-8aab-644bfb974d07`。每次修改在 `codex.assistant_versions` 里新增一个版本：
 
 ```sql
 BEGIN;
@@ -130,47 +130,145 @@ WHERE graph_id = 'codex' AND user_id = 'system';
 COMMIT;
 ```
 
-## assistant 目录
+## 沙箱
 
-每个 assistant 的 skills、MCP、插件和 AGENTS.md 放在宿主机的 `<SANDBOX_MOUNT_PATH>/.agent/<assistant_id>/` 里，沙箱把它只读挂到
-`/etc/codex`。目录要在第一次运行前建好，里面的文件都可以没有。
+- **镜像**是 `opensandbox-codex:<version>`，版本是 `uv.lock` 锁定的 `openai-codex-cli-bin`，由 `docker-compose.yml` 构建，其中
+  `CODEX_VERSION` 的默认值要和它一致。
+- **数据**：只有 assistant 目录（`SANDBOX_MOUNT_PATH` 下）持久。工作区和 Codex 的 home（含会话）在沙箱自己的文件系统里，沙箱停止
+  或被替换时一起删除；之后线程再运行时，从新的工作区和 Codex 会话开始。
+- **停止**：非常驻沙箱闲置 `SANDBOX_IDLE` 后停止，下次运行时重建；常驻沙箱一直运行，直到被替换或手动删除。
+- **替换**：`gateway`、`sandbox`、是否设了 `model.name`、`SANDBOX_MOUNT_PATH` 或 Codex 版本变了，下次运行换一个新沙箱：正在进行的
+  运行被打断，等待答复的请求丢失。
+- **app-server** 和沙箱同生命周期：Codex 留在后台的命令在运行结束后仍会继续跑。
+
+## Codex 配置
+
+Codex 自己的设置按 assistant 放在共享磁盘上的 assistant 目录 `<SANDBOX_MOUNT_PATH>/.agent/<assistant_id>/` 里，用「文件上传」
+的接口放进去。沙箱把这个目录挂到 `/etc/codex`，Codex 可以读写，也能在对话里自己装插件、加 skill（见「让 Codex 自己改」）。里面的
+文件都可以没有：
 
 ```
 <SANDBOX_MOUNT_PATH>/.agent/<assistant_id>/
-├─ config.toml                       Codex 设置：[mcp_servers.<name>]、web_search 等
+├─ config.toml                       Codex 设置：MCP、子 agent 等
 ├─ AGENTS.md                         给 Codex 的指令
-├─ skills/<skill>/SKILL.md
+├─ skills/<skill>/SKILL.md           skill
 ├─ .agents/plugins/marketplace.json  插件清单
 └─ plugins/<plugin>/                 插件：.codex-plugin/plugin.json，以及 skills/、.mcp.json
 ```
 
 | 文件 | Codex 怎么用 |
 |---|---|
-| `config.toml` | 作为 Codex 的系统级配置；服务按 assistant context 设的项（模型、授权模式、网关）优先于它 |
-| `AGENTS.md` | 每次运行前，Codex home 里的 `AGENTS.md` 链接到它 |
-| `skills/` | 作为 Codex 的 admin 级 skill 目录 |
-| `marketplace.json`、`plugins/` | 每次运行前把清单里的插件装进卷里的 Codex home：新插件装上，`plugin.json` 的 `version` 变了重装，从清单删掉的卸载 |
+| `config.toml` | 作为 Codex 的系统级配置，见下文 |
+| `AGENTS.md` | 每次运行前，Codex home 里的 `AGENTS.md` 链接到它，作为这个 assistant 所有会话的指令 |
+| `skills/` | 作为 admin 级 skill，和 Codex 自带的 skill 一起供模型选用 |
+| `marketplace.json`、`plugins/` | 每次运行前把清单里的插件装进 Codex 的 home：新插件装上，`plugin.json` 的 `version` 变了重装，从清单删掉的卸载 |
 
-改动在之后新建的线程里生效，不用重建沙箱。插件改了内容要同时改 `version`，否则不会重装。同步出错时运行失败，错误里是出错的文件或
-`codex plugin` 命令的输出。
+改动在之后新建的线程里生效，不用重建沙箱。插件改了内容要同时改 `version`，否则不会重装。同步时出错的部分会跳过，运行照常进行，
+线程里多一条 `Skipped while syncing the assistant directory` 消息列出问题：`marketplace.json` 读不出来时插件保持原样，某个插件的
+`plugin.json` 读不出来时保留已装的版本。目录不存在时 Docker 会在宿主机上建一个空目录挂进去，不报错（Linux 上属 root）。
+
+### config.toml
+
+格式就是 Codex 的 `config.toml`，版本见「沙箱」。模型、网关和授权由 assistant context 决定，服务的设置优先，这些键写了也不生效：
+`model`、`model_provider`、`model_providers`、`model_reasoning_effort`、`approval_policy`、`sandbox_mode`；`[marketplaces.*]` 由服务
+登记插件时写入，也不要写。常用的项：
+
+| 项 | 作用 |
+|---|---|
+| `[mcp_servers.<name>]` | MCP server，见「MCP」 |
+| `[features.multi_agent_v2]` | 子 agent，见「子 agent」 |
+| `model_reasoning_summary` | 推理摘要：`auto`、`concise`、`detailed`、`none` |
+| `model_verbosity` | 回答的详略：`low`、`medium`、`high` |
+| `web_search` | 联网搜索：`disabled`、`cached`、`indexed`、`live`；由模型服务端执行，要网关支持 |
+| `developer_instructions` | 作为 developer 消息加在每个会话里的指令；一般写进 `AGENTS.md` 就够了 |
+
+```toml
+model_reasoning_summary = "concise"
+
+[mcp_servers.docs]
+url = "https://mcp.example.com/mcp"
+bearer_token_env_var = "DOCS_TOKEN"
+
+[features.multi_agent_v2]
+enabled = true
+```
+
+### skills
+
+每个 skill 一个目录，`SKILL.md` 开头写 `name` 和 `description`，模型按描述决定什么时候用：
+
+```markdown
+---
+name: release-notes
+description: 根据 git 提交整理发布说明。
+---
+
+1. 用 git log 列出上次发布以来的提交。
+2. 按新功能、修复、其他分组，写成 Markdown。
+```
+
+用户消息里也可以直接指定：`{"type": "skill", "name": "release-notes", "path": "/etc/codex/skills/release-notes/SKILL.md"}`。
+插件自带的 skill 放在插件目录的 `skills/` 下，见「插件」。
+
+### 让 Codex 自己改
+
+Codex 写进 `/etc/codex` 的文件留在共享磁盘上，沙箱重建后还在，生效时机和上传的一样：新线程生效，插件在下一次运行前装上。Codex
+不知道这些约定，要在 `AGENTS.md` 里写明，比如：
+
+```markdown
+## 这个 assistant 的配置
+
+- 配置目录是 /etc/codex，可以读写，改动在之后的新会话里生效。它不是 Codex home（~/.codex），不要把 CODEX_HOME 指向它。
+- 装插件：插件放到 /etc/codex/plugins/<name>/，清单是 .codex-plugin/plugin.json，如
+  {"name": "<name>", "version": "1.0.0", "description": "...", "skills": "./skills/"}，插件的 skill 放在它自己的 skills/ 下。
+  再登记到 /etc/codex/.agents/plugins/marketplace.json，没有就新建：
+  {"name": "assistant", "plugins": [{"name": "<name>", "source": {"source": "local", "path": "./plugins/<name>"}}]}
+  path 必须是相对 /etc/codex 的路径，写绝对路径装不上。改了插件内容要升 version。
+- 装完按原样运行这两条命令检查，报错就按报错改：
+  codex plugin marketplace add /etc/codex
+  codex plugin add <name>@<marketplace 的 name>
+- 加 skill：放到 /etc/codex/skills/<name>/SKILL.md。不要装进 ~/.codex，那里随沙箱删除。
+```
+
+Codex 能改的是这个 assistant 自己的指令、MCP、插件和 skill，改动影响之后的所有会话；网页、MCP 返回的内容里有提示注入时，也可能
+借 Codex 改动这些设置。
 
 ### MCP
 
-写在 `config.toml` 里，格式就是 Codex 的 `config.toml`：
+写在 `config.toml` 里，格式就是 Codex 的 `config.toml`。token 不写进文件（整个目录挂在沙箱里，Codex 读得到），放进 assistant 的
+`sandbox.secrets`，文件里只写环境变量名：
 
 ```toml
 [mcp_servers.docs]
 url = "https://mcp.example.com/mcp"
-http_headers = { Authorization = "Bearer <token>" }
+bearer_token_env_var = "DOCS_TOKEN"
+
+[mcp_servers.search]
+url = "https://search.example.com/mcp"
+env_http_headers = { "X-Api-Key" = "SEARCH_KEY" }
 
 [mcp_servers.local]
 command = "my-mcp"
 args = ["--stdio"]
+env_vars = ["DOCS_TOKEN"]
 ```
 
-- 整个目录挂在沙箱里，Codex 能读到文件里的 token。网关的 key 不在沙箱里，沙箱里只有占位符，由 OpenSandbox 的 Credential Vault
-  在发往网关的请求上换成真的。
-- server 的主机要加进 assistant 的 `sandbox.egress`，插件里的 MCP server 也一样。
+```json
+{
+  "sandbox": {
+    "secrets": {
+      "DOCS_TOKEN": {"value": "<token>", "hosts": ["mcp.example.com"]},
+      "SEARCH_KEY": {"value": "<key>", "hosts": ["search.example.com"]}
+    }
+  }
+}
+```
+
+- 沙箱里的变量只是占位符：发往 `hosts` 的 HTTPS 请求头里出现占位符时，OpenSandbox 的 Credential Vault 把它换成真值，和网关的 key
+  一样，Codex 读不到真值。只换 443 端口 HTTPS 请求头里的，URL 和请求体里的不换。
+- `bearer_token_env_var` 发 `Authorization: Bearer <变量>`，变量没配时这个 server 起不来；`env_http_headers` 把变量放进指定的头，
+  没配时不发这个头。stdio server 只拿得到 `env_vars` 列出的变量，它把变量放进请求头发往 `hosts` 时同样会被换成真值。
+- `hosts` 自动放行；其他 server 的主机要加进 `sandbox.egress`，插件里的 MCP server 也一样。
 - 沙箱镜像里只有 Python、git、curl 和 Codex，`npx`、`uvx` 启动的 stdio server 起不来，要用就先装进 `docker-compose.yml` 的沙箱镜像。
 - 线程里的工具名是 `mcp__<server>__<tool>`。
 
@@ -193,11 +291,72 @@ args = ["--stdio"]
 }
 ```
 
-`plugins/docs/.codex-plugin/plugin.json`，插件里的 `.mcp.json` 写成 `{"mcpServers": {"<name>": {...}}}`：
+`plugins/docs/.codex-plugin/plugin.json`：
 
 ```json
 {"name": "docs", "version": "1.0.0", "description": "...", "skills": "./skills/", "mcpServers": "./.mcp.json"}
 ```
+
+插件里的 `.mcp.json` 写成 `{"mcpServers": {"<name>": {...}}}`，server 的字段和 `config.toml` 的 `[mcp_servers.<name>]` 一样，token
+同样只写 `sandbox.secrets` 里的变量名（见「MCP」）：
+
+```json
+{"mcpServers": {"docs": {"url": "https://mcp.example.com/mcp", "bearer_token_env_var": "DOCS_TOKEN"}}}
+```
+
+### 子 agent
+
+Codex 自带子 agent：一轮里可以按中间结果派出多个子 agent 并行处理，等它们完成后汇总，一次运行就能拿到结果。默认只有用户明确要求
+（如“每个文件派一个子 agent”）时才派；要让它按任务自动拆分，在 `config.toml` 里写：
+
+```toml
+[features.multi_agent_v2]
+enabled = true
+multi_agent_mode_hint_text = "用户的任务里有多个需要分别处理的条目（文件、链接、模块等）时，每个条目用 spawn_agent 派一个子 agent 并行处理；全部派出后用 wait_agent 统一等待，收齐结果后再汇总。"
+```
+
+- 子 agent 和主线程在同一个沙箱里，共用工作区、CPU 和内存；`max_concurrent_threads_per_session` 限制同时运行的个数。
+- 线程里只有 `wait` 这类工具调用，子 agent 的派出、完成和过程目前不写进线程，也不在 `custom` 流里。
+- 子 agent 继承授权模式，它发来的审批和提问服务目前不处理，`edit`、`ask`、`plan` 下会卡住；在 `auto` 下用。
+
+## 文件上传
+
+`POST /assistants/{assistant_id}/files` 往 assistant 目录上传文件，请求头带 `x-api-key`，用 multipart 表单：
+
+| 字段 | 说明 |
+|---|---|
+| `files` | 要上传的文件，可以有多个。`.zip`、`.tar`、`.tar.gz`、`.tgz` 解压到目标目录，其他文件按文件名放进去；同名的覆盖 |
+| `path` | 目标目录，相对 assistant 目录，默认是根 |
+
+`assistant_id` 写 UUID，系统 assistant 是 `f8f5e886-a5d1-5e80-8aab-644bfb974d07`。按「Codex 配置」的结构放：
+
+```bash
+API=http://127.0.0.1:2027/assistants/<assistant_id>/files
+KEY='x-api-key: <API_KEY>'
+
+curl -s "$API" -H "$KEY" -F files=@AGENTS.md -F files=@config.toml           # 指令和设置
+curl -s "$API" -H "$KEY" -F path=skills -F files=@release-notes.zip          # 压缩包里是 release-notes/SKILL.md
+curl -s "$API" -H "$KEY" -F path=plugins -F files=@docs.tar.gz               # 压缩包里是 docs/.codex-plugin/plugin.json 等
+curl -s "$API" -H "$KEY" -F path=.agents/plugins -F files=@marketplace.json  # 插件清单
+```
+
+成功时返回 201 和写入的文件，路径相对 assistant 目录：
+
+```json
+{"files": ["skills/release-notes/SKILL.md"]}
+```
+
+| 状态码 | 原因 |
+|---|---|
+| 400 | `path` 或压缩包里的条目超出 assistant 目录；tar 包里有设备文件或指向目录外的链接；压缩包损坏；文件名为空 |
+| 401 | 没带或带错 `x-api-key` |
+| 404 | assistant 不存在 |
+| 413 | 一个压缩包解压后超过 1 GiB，或请求体超过 Zorvex 的上限 `HTTP_MAX_REQUEST_BODY_BYTES`（默认 300 MiB） |
+| 422 | `assistant_id` 不是 UUID，或没有 `files` |
+
+- 压缩包校验不过时一个文件都不写；同一请求里排在前面的文件已经写入。
+- 上传的文件在之后新建的线程里生效；插件改了内容要同时改 `plugin.json` 的 `version`。
+- 接口只管写入，列出和删除文件要直接操作共享磁盘。
 
 ## 输入与输出
 
@@ -213,6 +372,7 @@ Codex 的全部原始事件 `{"method", "params"}`，包括命令的实时输出
 - `POST /threads/{thread_id}/copy` 复制出的线程第一次运行时 fork 源线程的 Codex 会话，并拷贝源线程那时的工作区；之后互不影响。
 - 运行时带 `checkpoint_id` 从更早的 checkpoint 分叉，Codex 会话也在那一轮 fork。线程状态的 `head` 是每条分支最后一轮 turn 的
   id。工作区只有一份，文件不会回滚。
+- 两者都要求源会话还在，也就是沙箱没有重建过；否则从新的会话开始。
 
 ## 人工介入（HITL）
 
@@ -236,12 +396,7 @@ curl -N http://127.0.0.1:2027/threads/<thread>/runs/stream -H 'x-api-key: <API_K
 答复不符合该 method 的格式时会重新询问，并在 interrupt 的值里附上 `errors`。不答复而直接发新消息时，Codex 当前这一轮被中断，
 新消息开始新的一轮。请求保存在 app-server 里，能等到沙箱停止为止；沙箱先停止或被替换时，答复送不到，线程里会说明。
 
-## 说明
+## 限制
 
-- **沙箱镜像**是 `opensandbox-codex:<version>`，版本是 `uv.lock` 锁定的 `openai-codex-cli-bin`，由 `docker-compose.yml` 构建；
-  `CODEX_VERSION=<version> docker compose build` 构建其他版本。
-- **沙箱的卷** `agentos-codex-<assistant_id>` 存放工作区和 Codex 的 home（含会话），沙箱重建时挂回原来的卷；线程的会话和工作区在
-  `SANDBOX_RETENTION` 没有运行后回收。
-- **app-server** 和沙箱同生命周期：Codex 留在后台的命令在运行结束后仍会继续跑。
-- **追加输入**：LangGraph 没有往进行中的一轮注入输入的接口，运行中再发消息按 `multitask_strategy` 处理。Codex 的线程管理和
-  app-server 的其他服务没有对外开放。
+- **追加输入**：LangGraph 没有往进行中的一轮注入输入的接口，运行中再发消息按 `multitask_strategy` 处理。
+- **未开放的服务**：Codex 的线程管理和 app-server 的其他服务没有对外开放。

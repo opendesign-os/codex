@@ -2,6 +2,7 @@
   "name": "codex",
   "dependencies": ["./src"],
   "auth": { "path": "./src/agent/auth.py:auth" },
+  "http": { "app": "./src/agent/api.py:app", "enable_custom_route_auth": true },
   "graphs": {
     "codex": {
       "path": "./src/agent/graph.py:graph",

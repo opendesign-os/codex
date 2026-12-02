@@ -5,8 +5,6 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-RUN addgroup --system app && adduser --system --ingroup app app
-
 FROM base AS builder
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /bin/uv
@@ -28,8 +26,6 @@ COPY zorvex.json ./
 COPY src/ ./src/
 
 ENV PATH="/app/.venv/bin:$PATH"
-
-USER app
 
 EXPOSE 2027
 

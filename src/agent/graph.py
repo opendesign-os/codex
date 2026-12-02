@@ -50,23 +50,23 @@ class Runner:
     client: AsyncAppServerClient
     sandbox: Sandbox
     settings: Settings
-    workspace: workspace.Workspace
+    cwd: str
     head: str | None
 
     async def open(self, session: str | None) -> AsyncAppServerThread:
         found = await self.read(session) if session else None
-        if found is not None and found.cwd.root != self.workspace.path:
-            await workspace.copy(self.sandbox, found.cwd.root, self.workspace.path)
+        if found is None:
+            options = AppServerThreadStartOptions(
+                cwd=self.cwd, config=self.settings.config, dynamic_tools=list(self.settings.tools)
+            )
+            return await self.client.start_thread(options)
+        if found.cwd.root != self.cwd:
+            await workspace.copy(self.sandbox, found.cwd.root, self.cwd)
             return await self.fork(found)
-        if found is not None and self.workspace.existed:
-            if _diverged(found, self.head):
-                return await self.fork(found)
-            options = AppServerThreadResumeOptions(cwd=self.workspace.path, config=self.settings.config)
-            return await self.client.resume_thread(found.id, options)
-        options = AppServerThreadStartOptions(
-            cwd=self.workspace.path, config=self.settings.config, dynamic_tools=list(self.settings.tools)
-        )
-        return await self.client.start_thread(options)
+        if _diverged(found, self.head):
+            return await self.fork(found)
+        options = AppServerThreadResumeOptions(cwd=self.cwd, config=self.settings.config)
+        return await self.client.resume_thread(found.id, options)
 
     async def read(self, session: str) -> protocol.Thread | None:
         try:
@@ -76,9 +76,7 @@ class Runner:
 
     async def fork(self, source: protocol.Thread) -> AsyncAppServerThread:
         origin = await self.client.resume_thread(source.id)
-        options = AppServerThreadForkOptions(
-            cwd=self.workspace.path, config=self.settings.config, last_turn_id=self.head
-        )
+        options = AppServerThreadForkOptions(cwd=self.cwd, config=self.settings.config, last_turn_id=self.head)
         return await origin.fork(options)
 
     async def follow(self, thread: AsyncAppServerThread, prompt: Prompt) -> AsyncTurnStream | None:
@@ -107,10 +105,10 @@ async def run(state: State, runtime: Runtime[Assistant]) -> dict[str, Any]:
 
     lease = await lifecycle.acquire(runtime.server_info.assistant_id, settings)
     async with lifecycle.connect(lease) as client:
-        space = await workspace.prepare(lease.sandbox, thread)
-        await home.sync(lease.sandbox)
+        cwd = await workspace.prepare(lease.sandbox, thread)
+        problems = await home.sync(lease.sandbox)
         relay = stream.Relay(client, human.Inbox(client, prompt.answers), prompt.id)
-        runner = Runner(client, lease.sandbox, settings, space, head)
+        runner = Runner(client, lease.sandbox, settings, cwd, head)
         codex = await runner.open(state.get("session"))
         turn = await runner.follow(codex, prompt)
         if turn is None:
@@ -128,6 +126,9 @@ async def run(state: State, runtime: Runtime[Assistant]) -> dict[str, Any]:
                     waiting = human.Turn(id=turn.turn_id, prompt=prompt.id, request=outcome, answers=prompt.answers)
 
     transcript = relay.transcript
+    if problems:
+        notice = "\n".join(["Skipped while syncing the assistant directory:", *(f"- {item}" for item in problems)])
+        transcript.insert(0, AIMessage(id=str(uuid.uuid4()), content=notice))
     if reason:
         transcript.append(AIMessage(id=str(uuid.uuid4()), content=f"Codex stopped: {reason}"))
     return {"session": codex.id, "head": head, "messages": transcript, "turn": waiting}

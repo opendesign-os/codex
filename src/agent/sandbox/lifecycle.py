@@ -14,12 +14,12 @@ from codex.app_server.transports import AsyncWebSocketTransport
 from opensandbox import Sandbox, SandboxManager
 from opensandbox.config import ConnectionConfig
 from opensandbox.models.sandboxes import (
-    PVC,
     Credential,
     CredentialAuth,
     CredentialBinding,
     CredentialMatch,
     CredentialProxyConfig,
+    CredentialSubstitution,
     Host,
     InlineCredentialSource,
     NetworkPolicy,
@@ -124,25 +124,25 @@ async def _create(settings: Settings, metadata: dict[str, str]) -> Sandbox:
     if host is None:
         raise ValueError(f"gateway.url has no host: {gateway}")
     scheme: Literal["http", "https"] = "https" if gateway.scheme == "https" else "http"
-    data = Volume(
-        name="data", pvc=PVC(claimName=f"agentos-{PROJECT}-{scope}", createIfNotExists=True), mountPath="/data"
-    )
-    assistant = Volume(
-        name="assistant", host=Host(path=f"{env.mount}/.agent/{scope}"), mountPath=home.ASSISTANT, readOnly=True
-    )
+    placeholders = {name: f"{PLACEHOLDER}-{secrets.token_hex(8)}" for name in settings.sandbox.secrets}
+    hosts = [target for secret in settings.sandbox.secrets.values() for target in secret.hosts]
+    assistant = Volume(name="assistant", host=Host(path=home.directory(env.host, scope)), mountPath=home.ASSISTANT)
     sandbox = await Sandbox.create(
         IMAGE,
         timeout=_idle(settings),
         ready_timeout=timedelta(minutes=2),
         health_check=server.ready,
-        env={server.CREDENTIAL: PLACEHOLDER},
+        env={**placeholders, server.CREDENTIAL: PLACEHOLDER},
         metadata=metadata,
         resource=settings.sandbox.model_dump(include={"cpu", "memory"}),
-        volumes=[data, assistant],
+        volumes=[assistant],
         entrypoint=server.command(settings, server.token(scope, metadata["agentos.nonce"])),
         network_policy=NetworkPolicy(
             defaultAction="deny",
-            egress=[NetworkRule(action="allow", target=target) for target in (host, *settings.sandbox.egress)],
+            egress=[
+                NetworkRule(action="allow", target=target)
+                for target in dict.fromkeys((host, *settings.sandbox.egress, *hosts))
+            ],
         ),
         credential_proxy=CredentialProxyConfig(enabled=True),
         connection_config=CONNECTION,
@@ -150,14 +150,21 @@ async def _create(settings: Settings, metadata: dict[str, str]) -> Sandbox:
     try:
         await sandbox.credential_vault.create(
             credentials=[
-                Credential(name="gateway", source=InlineCredentialSource(value=settings.gateway.key.get_secret_value()))
+                Credential(
+                    name="gateway", source=InlineCredentialSource(value=settings.gateway.key.get_secret_value())
+                ),
+                *(
+                    Credential(name=name, source=InlineCredentialSource(value=secret.value.get_secret_value()))
+                    for name, secret in settings.sandbox.secrets.items()
+                ),
             ],
             bindings=[
                 CredentialBinding(
                     name="gateway",
                     match=CredentialMatch(schemes=[scheme], hosts=[host]),
                     auth=CredentialAuth(type="bearer", credential="gateway"),
-                )
+                ),
+                *_substitutions(settings, placeholders),
             ],
         )
     except BaseException:
@@ -166,6 +173,29 @@ async def _create(settings: Settings, metadata: dict[str, str]) -> Sandbox:
         raise
     logger.info("Created sandbox %s for scope %s", sandbox.id, scope)
     return sandbox
+
+
+def _substitutions(settings: Settings, placeholders: dict[str, str]) -> list[CredentialBinding]:
+    names: dict[str, list[str]] = {}
+    for name, secret in settings.sandbox.secrets.items():
+        for host in dict.fromkeys(secret.hosts):
+            names.setdefault(host, []).append(name)
+    return [
+        CredentialBinding(
+            name=f"secrets:{host}",
+            match=CredentialMatch(hosts=[host]),
+            auth=CredentialAuth(
+                type="passthrough",
+                substitutions=[
+                    CredentialSubstitution.model_validate(
+                        {"credential": name, "placeholder": placeholders[name], "in": ["header"]}
+                    )
+                    for name in listed
+                ],
+            ),
+        )
+        for host, listed in names.items()
+    ]
 
 
 def _matches(info: SandboxInfo, fingerprint: str) -> bool:
@@ -182,9 +212,16 @@ def _fingerprint(settings: Settings) -> str:
         "gateway": str(settings.gateway.url),
         "key": settings.gateway.key.get_secret_value(),
         "provider": server.PROVIDER,
-        "sandbox": {**settings.sandbox.model_dump(), "egress": sorted(set(settings.sandbox.egress))},
+        "sandbox": {
+            **settings.sandbox.model_dump(exclude={"secrets"}),
+            "egress": sorted(set(settings.sandbox.egress)),
+            "secrets": {
+                name: [secret.value.get_secret_value(), sorted(set(secret.hosts))]
+                for name, secret in settings.sandbox.secrets.items()
+            },
+        },
         "pinned": settings.pinned,
-        "mount": env.mount,
+        "mount": env.host,
         "assistant": home.ASSISTANT,
     }
     return sign(json.dumps(shape, sort_keys=True))[:32]

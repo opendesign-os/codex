@@ -40,6 +40,11 @@ def _memory(value: str) -> str:
     return value
 
 
+class Secret(_Strict):
+    value: SecretStr
+    hosts: list[str] = Field(min_length=1)
+
+
 class Sandbox(_Strict):
     model_config = ConfigDict(
         frozen=True, extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True, coerce_numbers_to_str=True
@@ -49,6 +54,7 @@ class Sandbox(_Strict):
     memory: Annotated[str, AfterValidator(_memory)] = "2Gi"
     egress: list[str] = Field(default_factory=list[str])
     resident: bool = False
+    secrets: dict[str, Secret] = Field(default_factory=dict[str, Secret])
 
 
 class Tool(_Strict):

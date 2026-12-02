@@ -59,6 +59,10 @@ services:
     stop_grace_period: 60s
     network_mode: host
     env_file: .env
+    volumes:
+      - type: bind
+        source: ${SANDBOX_MOUNT_PATH:?}
+        target: ${SANDBOX_MOUNT_PATH:?}
     healthcheck:
       test: ["CMD", "curl", "-fs", "http://127.0.0.1:2027/ok"]
       start_period: 30s

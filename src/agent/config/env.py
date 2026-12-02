@@ -1,15 +1,14 @@
 import os
 from datetime import timedelta
 from pathlib import PurePosixPath, PureWindowsPath
-from typing import Annotated
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 
 def _docker(path: str) -> str:
     windows = PureWindowsPath(path)
     if not windows.drive.endswith(":"):
-        return path
+        return PurePosixPath(path).as_posix()
     return PurePosixPath("/run/desktop/mnt/host", windows.drive[0].lower(), *windows.parts[1:]).as_posix()
 
 
@@ -18,9 +17,12 @@ class Env(BaseModel):
 
     token: SecretStr = Field(validation_alias="API_KEY", min_length=32)
     key: SecretStr = Field(validation_alias="OPEN_SANDBOX_API_KEY")
-    mount: Annotated[str, AfterValidator(_docker)] = Field(validation_alias="SANDBOX_MOUNT_PATH")
+    mount: str = Field(validation_alias="SANDBOX_MOUNT_PATH")
     idle: timedelta = Field(default=timedelta(hours=1), validation_alias="SANDBOX_IDLE")
-    retention: timedelta = Field(default=timedelta(days=7), validation_alias="SANDBOX_RETENTION")
+
+    @property
+    def host(self) -> str:
+        return _docker(self.mount)
 
 
 env = Env.model_validate(dict(os.environ))
