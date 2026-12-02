@@ -150,7 +150,7 @@ async def _create(adapter: Adapter, assistant: Assistant, metadata: dict[str, st
 
 def _network(assistant: Assistant) -> NetworkPolicy:
     sandbox = assistant.sandbox
-    if sandbox.egress is None:
+    if not sandbox.egress:
         return NetworkPolicy(defaultAction="allow")
     hosts = [host for secret in sandbox.secrets.values() for host in secret.hosts]
     allowed = dict.fromkeys((assistant.gateway.url.host or "", *sandbox.egress, *hosts, *sandbox.git))
@@ -163,7 +163,8 @@ def _fingerprint(adapter: Adapter, assistant: Assistant) -> str:
         "image": adapter.image,
         "gateway": [str(assistant.gateway.url), adapter.protocol(assistant), assistant.gateway.key.get_secret_value()],
         "sandbox": {
-            **sandbox.model_dump(exclude={"secrets", "git"}),
+            **sandbox.model_dump(exclude={"secrets", "git", "egress"}),
+            "network": _network(assistant).model_dump(by_alias=True, exclude_none=True),
             "secrets": {
                 name: [secret.value.get_secret_value(), sorted(set(secret.hosts))]
                 for name, secret in sandbox.secrets.items()

@@ -57,7 +57,7 @@ context 是服务配置和所有密钥，按 `src/agent/config/standard.py` 校�
 | `gateway` | `url`、`key`、`protocol`。codex 只用 `openai`（Responses API，`url` 到 `/v1`），claude 只用 `anthropic`（`url` 不带 `/v1`），deepagents 两种都行，默认 `openai`。端口必须是 443 或 80（见「凭据」）；网关在本机时主机写 `host.docker.internal` |
 | `model` | `name`、`effort`。codex 不设 `name` 时从网关的 `GET /models` 选；deepagents 必须设 `name`，不支持 `effort` |
 | `permission` | `auto`（默认）、`edit`、`ask`、`plan`，见下表 |
-| `sandbox` | `cpu`、`memory`，默认 `2`、`4Gi`；`egress` 出网白名单，不设时不限制；`resident` 是否常驻；`env` 普通环境变量；`secrets`、`git` 见「凭据」 |
+| `sandbox` | `cpu`、`memory`，默认 `2`、`4Gi`；`egress` 出网白名单，留空时不限制；`resident` 是否常驻；`env` 普通环境变量；`secrets`、`git` 见「凭据」 |
 | `tools` | 客户端工具 `{"name", "description", "parameters"}`，由人答复结果；deepagents 不支持 |
 | `output` | 最终回答的 JSON Schema，作为指令追加在用户消息后，服务不校验 |
 | `extensions` | 按图名分开的原生配置：合并进 codex 的 `~/.codex/config.toml`、claude 的 `~/.claude/settings.json`、deepagents 的 `~/.deepagents/config.toml` |
@@ -119,7 +119,7 @@ SELECT assistant_id, version, graph_id, config, context, metadata, name, descrip
 - **镜像**：`docker-compose.yml` 用 `bridge/Dockerfile` 构建 `opensandbox-codex:2.12.1`（codex-acp）、`opensandbox-claude:0.114.0`
   （claude-agent-acp）、`opensandbox-deepagents:0.2.16`（deepagents-code），都带 Python、Node.js 26、corepack、git 和 bridge。
   标签是 agent 的版本，和各适配器的 `VERSION` 一致；改了 bridge 要重新构建。
-- **网络**：默认不限制出网。设了 `sandbox.egress` 就只允许列出的主机，以及网关、`secrets` 的 `hosts` 和 `git` 的主机；`[]` 表示只允许这几类。
+- **网络**：默认不限制出网。`sandbox.egress` 列了主机时，只允许这些主机，以及网关、`secrets` 的 `hosts` 和 `git` 的主机。
 - **agent 进程**：每个线程一个，两次运行之间保留，闲置 15 分钟且没有等待答复的请求时回收；它的命令行或生成的配置变了，下次运行重启。
 - **数据**：工作区和会话在沙箱里，沙箱停止或被替换时删除，之后线程从新会话开始，第一轮带上之前的对话。
 - **替换**：`graph_id`、`gateway`、`sandbox`、`SANDBOX_MOUNT_PATH` 或镜像变了，下次运行换新沙箱。非常驻沙箱闲置 `SANDBOX_IDLE` 后停止。
