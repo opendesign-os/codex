@@ -37,7 +37,7 @@ uv run zorvex dev --port 2027 --no-db-check
 | `DATABASE_URI`、`REDIS_URI` | 必填 | Zorvex 的 PostgreSQL 和 Redis |
 | `API_KEY` | 必填 | 调用 API 的密钥，至少 32 位，可以用 `openssl rand -hex 32` 生成 |
 | `OPEN_SANDBOX_API_KEY` | 必填 | OpenSandbox server 的 key，也用来签发沙箱里 app-server 的 token |
-| `SANDBOX_MOUNT_PATH` | 必填 | assistant 目录的根，见「Codex 配置」；可以写 Windows 路径 |
+| `SANDBOX_MOUNT_PATH` | 必填 | assistant 目录的根，见「Codex 配置」。本机用 `zorvex dev` 跑时可以写 Windows 路径；服务跑在容器里（`COMPOSE_PROFILES=server`）时必须是宿主机上的 Linux 绝对路径，见 [DEPLOY.md](DEPLOY.md) |
 | `OPEN_SANDBOX_DOMAIN` | `localhost:8080` | OpenSandbox server 的地址 |
 | `SANDBOX_IDLE` | `PT1H` | 非常驻沙箱在最后一次运行后保留多久，ISO 8601 时长 |
 | `BUILD_PROXY` | 空 | 构建镜像用的 HTTP 代理；Docker Desktop 经 Clash 上网时填 `http://http.docker.internal:3128` |
@@ -58,7 +58,7 @@ assistant 的 context 是 claude、deepagent 等服务共用的通用格式，�
 | `gateway` | 兼容 OpenAI 的模型端点：`url`（如 `https://api.openai.com/v1`）和 `key`。Codex 走 Responses API，不设 `model.name` 时从 `GET /models` 选模型 |
 | `model` | `name` 模型，`effort` 推理强度，如 `low`、`medium`、`high` |
 | `permission` | 授权模式，默认 `auto`，见下文 |
-| `sandbox` | `cpu`、`memory` 上限，默认 `1`、`2Gi`；`egress` 除网关外可访问的主机，默认没有；`resident` 是否常驻，默认 `false`；`secrets`、`git` 见「凭据」 |
+| `sandbox` | `cpu`、`memory` 上限，默认 `2`、`4Gi`；`egress` 除网关外可访问的主机，默认没有；`resident` 是否常驻，默认 `false`；`secrets`、`git` 见「凭据」 |
 | `tools` | 客户端工具：`{"name", "description", "parameters"}`，`parameters` 是 JSON Schema |
 | `output` | 最终回答遵循的 JSON Schema |
 | `extensions` | 各服务专属的配置，按服务名分开，本服务只读 `extensions.codex` |
@@ -135,6 +135,9 @@ COMMIT;
   `docker-compose.yml` 里 `CODEX_VERSION` 的默认值要和它一致。
 - **装依赖**：源的主机要加进 `sandbox.egress`，如 npm、pnpm 用的 `registry.npmjs.org`，yarn 2 及以上的 `repo.yarnpkg.com`，pip 用的
   `pypi.org` 和 `files.pythonhosted.org`。没有编译工具，要现场编译的原生依赖装不上。
+- **内存**：Codex 自己约 0.3 GiB，其余看任务。模板规模的项目「装依赖 + 构建」实测峰值：Next.js 约 0.7 GiB，Vite 约 0.3 GiB，3 个
+  Next.js 加 1 个 Vite 同时进行约 2 GiB。真实项目依赖更多，按每个同时进行的项目 1 GiB 以上估算，`cpu` 也相应调大。内存耗尽时内核
+  可能杀掉 app-server，沙箱随之退出，工作区和会话丢失。
 - **数据**：只有 assistant 目录持久。工作区和 Codex 的 home（含会话）在沙箱自己的文件系统里，沙箱停止或被替换时一起删除，之后线程
   从新的工作区和会话开始。
 - **停止**：非常驻沙箱闲置 `SANDBOX_IDLE` 后停止，下次运行时重建；常驻沙箱一直运行，直到被替换或手动删除。
@@ -145,7 +148,8 @@ COMMIT;
 ### 凭据
 
 密钥不进沙箱：沙箱里只有占位符，OpenSandbox 的 Credential Vault 在发出的请求上换成真值或加上认证头，Codex 读不到。凭据跟着
-assistant 走：一个 assistant 一个沙箱、一套凭据，它的所有线程共用；沙箱拿不到宿主机的 git 配置和凭据。
+assistant 走：一个 assistant 一个沙箱、一套凭据，它的所有线程共用；沙箱拿不到宿主机的 git 配置和凭据。凭据随 assistant 的 context
+以明文存在数据库里，数据库的访问权限和备份要严格控制。
 
 | 配置 | 作用 |
 |---|---|
