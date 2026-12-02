@@ -149,8 +149,8 @@ curl -s http://127.0.0.1:2027/runs/wait -H 'x-api-key: <API_KEY>' -H 'Content-Ty
 ## 安全
 
 - **API**：2027 端口不要直接对公网开放，在前面加 HTTPS 反向代理。
-- **密钥**：`.env` 的权限设为 600。assistant 的 context 连同网关 key 和 `sandbox.secrets` 以明文存在数据库里；run 的 context 只在
-  Zorvex 开启静态加密时加密。数据库的访问权限和备份要严格控制。
+- **密钥**：`.env` 的权限设为 600。assistant 的 context 连同网关 key、`sandbox.secrets` 和 `sandbox.git` 以明文存在数据库里；run 的
+  context 只在 Zorvex 开启静态加密时加密。数据库的访问权限和备份要严格控制。
 - **assistant 目录**：读写挂进沙箱，每个沙箱只挂自己那个 assistant 的目录。Codex 能改这个 assistant 的指令、MCP、插件和 skill，
   提示注入也可能借它改，改动影响之后所有会话；写在里面的 token 对 Codex 可见，token 要放进 `sandbox.secrets`。上传接口只认
   `API_KEY`，持有它就能改任何 assistant 的目录。
@@ -186,3 +186,4 @@ curl -s http://127.0.0.1:2027/runs/wait -H 'x-api-key: <API_KEY>' -H 'Content-Ty
 | 发往 `127.0.0.1` 的请求走了代理 | 设了 `HTTP_PROXY` 或 `HTTPS_PROXY` 时，加上 `NO_PROXY=127.0.0.1,localhost`。 |
 | 运行因连接网关出错而中止 | 服务器要能访问 `gateway.url` 的主机；Codex 要访问的其他主机加进 `sandbox.egress`。 |
 | MCP server 起不来、返回 401，或收到的是 `injected-by-credential-vault-...` | 变量名要配在 `sandbox.secrets` 里，`hosts` 要包含 server 的主机，server 要是 443 端口的 HTTPS。 |
+| git 要求输入用户名，或报 401、403、`Repository not found` | `sandbox.git` 里要有这个主机，`username` 要符合平台要求，token 要有这个仓库的权限；仓库地址要用 `https://`。 |

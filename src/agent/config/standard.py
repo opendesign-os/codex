@@ -45,6 +45,11 @@ class Secret(_Strict):
     hosts: list[str] = Field(min_length=1)
 
 
+class Git(_Strict):
+    username: str = "x-access-token"
+    token: SecretStr
+
+
 class Sandbox(_Strict):
     model_config = ConfigDict(
         frozen=True, extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True, coerce_numbers_to_str=True
@@ -55,6 +60,7 @@ class Sandbox(_Strict):
     egress: list[str] = Field(default_factory=list[str])
     resident: bool = False
     secrets: dict[str, Secret] = Field(default_factory=dict[str, Secret])
+    git: dict[str, Git] = Field(default_factory=dict[str, Git])
 
 
 class Tool(_Strict):

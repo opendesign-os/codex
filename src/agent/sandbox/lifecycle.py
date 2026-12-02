@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import logging
 import secrets
@@ -141,7 +142,7 @@ async def _create(settings: Settings, metadata: dict[str, str]) -> Sandbox:
             defaultAction="deny",
             egress=[
                 NetworkRule(action="allow", target=target)
-                for target in dict.fromkeys((host, *settings.sandbox.egress, *hosts))
+                for target in dict.fromkeys((host, *settings.sandbox.egress, *hosts, *settings.sandbox.git))
             ],
         ),
         credential_proxy=CredentialProxyConfig(enabled=True),
@@ -157,12 +158,24 @@ async def _create(settings: Settings, metadata: dict[str, str]) -> Sandbox:
                     Credential(name=name, source=InlineCredentialSource(value=secret.value.get_secret_value()))
                     for name, secret in settings.sandbox.secrets.items()
                 ),
+                *(
+                    Credential(name=target, source=InlineCredentialSource(value=login))
+                    for target, login in _logins(settings).items()
+                ),
             ],
             bindings=[
                 CredentialBinding(
                     name="gateway",
                     match=CredentialMatch(schemes=[scheme], hosts=[host]),
                     auth=CredentialAuth(type="bearer", credential="gateway"),
+                ),
+                *(
+                    CredentialBinding(
+                        name=target,
+                        match=CredentialMatch(hosts=[target]),
+                        auth=CredentialAuth(type="basic", credential=target),
+                    )
+                    for target in settings.sandbox.git
                 ),
                 *_substitutions(settings, placeholders),
             ],
@@ -198,6 +211,13 @@ def _substitutions(settings: Settings, placeholders: dict[str, str]) -> list[Cre
     ]
 
 
+def _logins(settings: Settings) -> dict[str, str]:
+    return {
+        host: base64.b64encode(f"{git.username}:{git.token.get_secret_value()}".encode()).decode()
+        for host, git in settings.sandbox.git.items()
+    }
+
+
 def _matches(info: SandboxInfo, fingerprint: str) -> bool:
     image = info.image.image if info.image else None
     return image == IMAGE and (info.metadata or {}).get("agentos.fingerprint") == fingerprint
@@ -213,12 +233,13 @@ def _fingerprint(settings: Settings) -> str:
         "key": settings.gateway.key.get_secret_value(),
         "provider": server.PROVIDER,
         "sandbox": {
-            **settings.sandbox.model_dump(exclude={"secrets"}),
+            **settings.sandbox.model_dump(exclude={"secrets", "git"}),
             "egress": sorted(set(settings.sandbox.egress)),
             "secrets": {
                 name: [secret.value.get_secret_value(), sorted(set(secret.hosts))]
                 for name, secret in settings.sandbox.secrets.items()
             },
+            **({"git": _logins(settings)} if settings.sandbox.git else {}),
         },
         "pinned": settings.pinned,
         "mount": env.host,
