@@ -5,8 +5,16 @@
   "http": { "app": "./src/agent/api.py:app", "enable_custom_route_auth": true },
   "graphs": {
     "codex": {
-      "path": "./src/agent/graph.py:graph",
-      "description": "Codex through codex app-server, in one OpenSandbox sandbox per assistant, a Codex session and workspace per thread"
+      "path": "./src/agent/graph.py:codex",
+      "description": "Codex through codex-acp, in one OpenSandbox sandbox per assistant, an ACP session and workspace per thread"
+    },
+    "claude": {
+      "path": "./src/agent/graph.py:claude",
+      "description": "Claude Code through claude-agent-acp, in one OpenSandbox sandbox per assistant, an ACP session and workspace per thread"
+    },
+    "deepagents": {
+      "path": "./src/agent/graph.py:deepagents",
+      "description": "Deep Agents Code through dcode --acp, in one OpenSandbox sandbox per assistant, an ACP session and workspace per thread"
     }
   }
 }

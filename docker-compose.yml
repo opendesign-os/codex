@@ -23,39 +23,36 @@ services:
       start_interval: 2s
 
   opensandbox-codex:
-    image: opensandbox-codex:${CODEX_VERSION:-0.167.0}
+    image: opensandbox-codex:2.12.1
     build:
+      context: ./bridge
+      target: codex
       args:
         <<: *proxy
-        CODEX_VERSION: ${CODEX_VERSION:-0.167.0}
-      dockerfile_inline: |
-        FROM python:3.12-slim-bookworm
+        VERSION: 2.12.1
+    command: ["codex-acp", "--version"]
+    restart: "no"
 
-        ARG CODEX_VERSION
+  opensandbox-claude:
+    image: opensandbox-claude:0.114.0
+    build:
+      context: ./bridge
+      target: claude
+      args:
+        <<: *proxy
+        VERSION: 0.114.0
+    command: ["claude-agent-acp", "--version"]
+    restart: "no"
 
-        COPY --from=node:26-bookworm-slim /usr/local/bin/node /usr/local/bin/
-        COPY --from=node:26-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
-
-        RUN apt-get update && apt-get install -y --no-install-recommends \
-                ca-certificates \
-                curl \
-                git \
-                libatomic1 \
-            && rm -rf /var/lib/apt/lists/* \
-            && ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
-            && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
-            && npm install -g corepack \
-            && corepack enable
-
-        RUN pip install --no-cache-dir "openai-codex-cli-bin==$${CODEX_VERSION}" \
-         && ln -sf "$$(python -c 'from codex_cli_bin import bundled_codex_path as p; print(p())')" /usr/local/bin/codex \
-         && helpers="$$(python -c 'from codex_cli_bin import bundled_path_dir as d; print(d() or "")' 2>/dev/null || true)" \
-         && if [ -n "$$helpers" ]; then for f in "$$helpers"/*; do ln -sf "$$f" /usr/local/bin/; done; fi \
-         && codex --version
-
-        ENV HOME=/data/home COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-        WORKDIR /data/workspace
-    command: ["codex", "--version"]
+  opensandbox-deepagents:
+    image: opensandbox-deepagents:0.2.16
+    build:
+      context: ./bridge
+      target: deepagents
+      args:
+        <<: *proxy
+        VERSION: 0.2.16
+    command: ["dcode", "--version"]
     restart: "no"
 
   codex:
@@ -71,6 +68,8 @@ services:
       - type: bind
         source: ${SANDBOX_MOUNT_PATH:?}
         target: ${SANDBOX_MOUNT_PATH:?}
+        bind:
+          create_host_path: true
     healthcheck:
       test: ["CMD", "curl", "-fs", "http://127.0.0.1:2027/ok"]
       start_period: 30s
@@ -78,6 +77,10 @@ services:
       opensandbox-server:
         condition: service_healthy
       opensandbox-codex:
+        condition: service_completed_successfully
+      opensandbox-claude:
+        condition: service_completed_successfully
+      opensandbox-deepagents:
         condition: service_completed_successfully
 
 configs:

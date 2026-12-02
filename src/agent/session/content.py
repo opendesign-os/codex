@@ -1,44 +1,52 @@
+import json
+from pathlib import PurePosixPath
 from typing import Any
+from urllib.parse import urlparse
 
-from codex.protocol import types as protocol
+from acp.schema import ImageContentBlock, ResourceContentBlock, TextContentBlock
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
+from langchain_core.messages.content import ContentBlock
 
-type Block = str | dict[str, Any]
-
-
-def inputs(content: str | list[Block]) -> list[protocol.UserInput]:
-    blocks = [content] if isinstance(content, str) else content
-    return [protocol.UserInput.model_validate(_codex(block)) for block in blocks]
+type Block = TextContentBlock | ImageContentBlock | ResourceContentBlock
 
 
-def blocks(inputs: list[protocol.UserInput]) -> list[dict[str, Any]]:
-    return [_langchain(item.model_dump(mode="json", by_alias=True, exclude_none=True)) for item in inputs]
+def blocks(message: AnyMessage) -> list[Block]:
+    return [_block(block) for block in message.content_blocks]
 
 
-def _codex(block: Block) -> dict[str, Any]:
+def history(messages: list[AnyMessage]) -> TextContentBlock:
+    lines: list[str] = []
+    for message in messages:
+        match message:
+            case HumanMessage():
+                lines.append(f"User: {message.text}")
+            case AIMessage():
+                lines += [f"Assistant: {message.text}"] if message.text else []
+                lines += [
+                    f"Assistant called {call['name']} with {json.dumps(call['args'])}" for call in message.tool_calls
+                ]
+            case ToolMessage():
+                lines.append(f"Tool result: {message.text[:2000]}")
+            case _:
+                pass
+    text = "The conversation so far, replayed because its session could not be continued:\n\n" + "\n\n".join(lines)
+    return TextContentBlock(type="text", text=text)
+
+
+def instruction(schema: dict[str, Any]) -> TextContentBlock:
+    text = f"Reply with only a JSON object, without code fences, that matches this JSON Schema:\n{json.dumps(schema)}"
+    return TextContentBlock(type="text", text=text)
+
+
+def _block(block: ContentBlock) -> Block:
     match block:
-        case str():
-            return {"type": "text", "text": block}
         case {"type": "text", "text": str() as text}:
-            return {"type": "text", "text": text}
-        case {"type": "image_url", "image_url": {"url": str() as url}}:
-            return {"type": "image", "url": url}
-        case {"type": "image_url", "image_url": str() as url}:
-            return {"type": "image", "url": url}
-        case {"type": "image" | "audio" as kind, "url": str() as url}:
-            return {"type": kind, "url": url}
-        case {"type": "image" | "audio" as kind, "base64": str() as data, "mime_type": str() as mime}:
-            return {"type": kind, "url": f"data:{mime};base64,{data}"}
-        case {"type": "image" | "audio" as kind, "file_id": str() as file}:
-            return {"type": kind, "fileId": file}
+            return TextContentBlock(type="text", text=text)
+        case {"type": "image", "base64": str() as data, "mime_type": str() as mime}:
+            return ImageContentBlock(type="image", data=data, mime_type=mime)
+        case {"type": "image", "url": str() as url}:
+            return ResourceContentBlock(
+                type="resource_link", uri=url, name=PurePosixPath(urlparse(url).path).name or url
+            )
         case _:
-            return block
-
-
-def _langchain(item: dict[str, Any]) -> dict[str, Any]:
-    match item:
-        case {"type": "text", "text": str() as text}:
-            return {"type": "text", "text": text}
-        case {"type": "image" | "audio" as kind, "fileId": str() as file}:
-            return {"type": kind, "file_id": file}
-        case _:
-            return item
+            raise ValueError(f"Messages can hold text and images, not {block['type']} blocks")

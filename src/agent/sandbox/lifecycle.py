@@ -1,5 +1,6 @@
 import asyncio
-import base64
+import hashlib
+import hmac
 import json
 import logging
 import secrets
@@ -7,81 +8,66 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import timedelta
-from importlib.metadata import version
-from typing import Final, Literal
+from typing import Final
 
-from codex.app_server import AppServerInitializeOptions, AppServerWebSocketOptions, AsyncAppServerClient
-from codex.app_server.transports import AsyncWebSocketTransport
 from opensandbox import Sandbox, SandboxManager
 from opensandbox.config import ConnectionConfig
 from opensandbox.models.sandboxes import (
-    Credential,
-    CredentialAuth,
-    CredentialBinding,
-    CredentialMatch,
     CredentialProxyConfig,
-    CredentialSubstitution,
     Host,
-    InlineCredentialSource,
     NetworkPolicy,
-    NetworkRule,
     SandboxFilter,
     SandboxInfo,
     Volume,
 )
 
-from agent.config.adapter import Settings
-from agent.config.env import env
-from agent.sandbox import home, server
-from agent.sandbox.crypto import sign
+from agent.adapters import Adapter, Launch
+from agent.config import Assistant, env
+from agent.sandbox import bridge, vault, workspace
+from agent.sandbox.bridge import Socket
 
 logger = logging.getLogger(__name__)
 
 PROJECT: Final = "codex"
-IMAGE: Final = f"opensandbox-codex:{version('openai-codex-cli-bin')}"
-PLACEHOLDER: Final = "injected-by-credential-vault"
 CONNECTION: Final = ConnectionConfig()
 
 
 @dataclass(frozen=True)
 class Lease:
     sandbox: Sandbox
-    url: str
     token: str
     idle: timedelta | None
 
 
-async def acquire(scope: str, settings: Settings) -> Lease:
+async def acquire(scope: str, adapter: Adapter, assistant: Assistant) -> Lease:
     labels = {"agentos.project": PROJECT, "agentos.scope": scope}
-    idle = _idle(settings)
-    fingerprint = _fingerprint(settings)
-    found = await _prune(labels, fingerprint)
+    idle = None if assistant.sandbox.resident else env.idle
+    fingerprint = _fingerprint(adapter, assistant)
+    found = await _prune(labels, adapter.image, fingerprint)
     if found is None:
         nonce = secrets.token_hex(16)
-        sandbox = await _create(settings, {**labels, "agentos.nonce": nonce, "agentos.fingerprint": fingerprint})
+        metadata = {**labels, "agentos.nonce": nonce, "agentos.fingerprint": fingerprint}
+        sandbox = await _create(adapter, assistant, metadata, idle)
     else:
         nonce = (found.metadata or {})["agentos.nonce"]
         sandbox = await Sandbox.connect(found.id, connection_config=CONNECTION)
         if idle:
             await sandbox.renew(idle)
-    return Lease(sandbox, await server.url(sandbox), server.token(scope, nonce), idle)
+    return Lease(sandbox, _sign(f"bridge:{scope}:{nonce}"), idle)
 
 
 @asynccontextmanager
-async def connect(lease: Lease) -> AsyncGenerator[AsyncAppServerClient]:
-    client = AsyncAppServerClient(
-        AsyncWebSocketTransport(lease.url, AppServerWebSocketOptions(bearer_token=lease.token)),
-        AppServerInitializeOptions(experimental_api=True),
-    )
+async def connect(lease: Lease, thread: str, launch: Launch) -> AsyncGenerator[Socket]:
+    spec = {"command": launch.command, "env": launch.env, "cwd": workspace.path(thread)}
     try:
-        async with keepalive(lease), client:
-            yield client
+        async with _keepalive(lease), bridge.connect(lease.sandbox, lease.token, thread, spec) as socket:
+            yield socket
     finally:
         await lease.sandbox.close()
 
 
 @asynccontextmanager
-async def keepalive(lease: Lease) -> AsyncGenerator[None]:
+async def _keepalive(lease: Lease) -> AsyncGenerator[None]:
     idle = lease.idle
     if idle is None:
         yield
@@ -104,11 +90,17 @@ async def keepalive(lease: Lease) -> AsyncGenerator[None]:
             await task
 
 
-async def _prune(labels: dict[str, str], fingerprint: str) -> SandboxInfo | None:
+async def _prune(labels: dict[str, str], image: str, fingerprint: str) -> SandboxInfo | None:
     manager = await SandboxManager.create(CONNECTION)
     try:
         page = await manager.list_sandbox_infos(SandboxFilter(states=["Running"], metadata=labels))
-        current = [info for info in page.sandbox_infos if _matches(info, fingerprint)]
+        current = [
+            info
+            for info in page.sandbox_infos
+            if info.image is not None
+            and info.image.image == image
+            and (info.metadata or {}).get("agentos.fingerprint") == fingerprint
+        ]
         keep = max(current, key=lambda info: info.created_at, default=None)
         for info in page.sandbox_infos:
             if info is not keep:
@@ -118,131 +110,61 @@ async def _prune(labels: dict[str, str], fingerprint: str) -> SandboxInfo | None
         await manager.close()
 
 
-async def _create(settings: Settings, metadata: dict[str, str]) -> Sandbox:
+async def _create(adapter: Adapter, assistant: Assistant, metadata: dict[str, str], idle: timedelta | None) -> Sandbox:
     scope = metadata["agentos.scope"]
-    gateway = settings.gateway.url
-    host = gateway.host
-    if host is None:
-        raise ValueError(f"gateway.url has no host: {gateway}")
-    scheme: Literal["http", "https"] = "https" if gateway.scheme == "https" else "http"
-    placeholders = {name: f"{PLACEHOLDER}-{secrets.token_hex(8)}" for name in settings.sandbox.secrets}
-    hosts = [target for secret in settings.sandbox.secrets.values() for target in secret.hosts]
-    assistant = Volume(name="assistant", host=Host(path=home.directory(env.host, scope)), mountPath=home.ASSISTANT)
+    placeholders = vault.issue(assistant)
+    home = Volume(
+        name="home",
+        host=Host(path=f"{env.host}/assistants/{scope}/{adapter.name}"),
+        mountPath=bridge.HOME,
+        readOnly=True,
+    )
     sandbox = await Sandbox.create(
-        IMAGE,
-        timeout=_idle(settings),
+        adapter.image,
+        timeout=idle,
         ready_timeout=timedelta(minutes=2),
-        health_check=server.ready,
-        env={**placeholders, server.CREDENTIAL: PLACEHOLDER},
+        health_check=bridge.ready,
+        env={
+            **assistant.sandbox.env,
+            **{name: placeholders[name] for name in assistant.sandbox.secrets},
+            **adapter.env(assistant, placeholders[vault.GATEWAY]),
+        },
         metadata=metadata,
-        resource=settings.sandbox.model_dump(include={"cpu", "memory"}),
-        volumes=[assistant],
-        entrypoint=server.command(settings, server.token(scope, metadata["agentos.nonce"])),
-        network_policy=NetworkPolicy(
-            defaultAction="deny",
-            egress=[
-                NetworkRule(action="allow", target=target)
-                for target in dict.fromkeys((host, *settings.sandbox.egress, *hosts, *settings.sandbox.git))
-            ],
-        ),
+        resource=assistant.sandbox.model_dump(include={"cpu", "memory"}),
+        volumes=[home],
+        entrypoint=bridge.entrypoint(_sign(f"bridge:{scope}:{metadata['agentos.nonce']}")),
+        network_policy=NetworkPolicy(defaultAction="allow"),
         credential_proxy=CredentialProxyConfig(enabled=True),
         connection_config=CONNECTION,
     )
     try:
-        await sandbox.credential_vault.create(
-            credentials=[
-                Credential(
-                    name="gateway", source=InlineCredentialSource(value=settings.gateway.key.get_secret_value())
-                ),
-                *(
-                    Credential(name=name, source=InlineCredentialSource(value=secret.value.get_secret_value()))
-                    for name, secret in settings.sandbox.secrets.items()
-                ),
-                *(
-                    Credential(name=target, source=InlineCredentialSource(value=login))
-                    for target, login in _logins(settings).items()
-                ),
-            ],
-            bindings=[
-                CredentialBinding(
-                    name="gateway",
-                    match=CredentialMatch(schemes=[scheme], hosts=[host]),
-                    auth=CredentialAuth(type="bearer", credential="gateway"),
-                ),
-                *(
-                    CredentialBinding(
-                        name=target,
-                        match=CredentialMatch(hosts=[target]),
-                        auth=CredentialAuth(type="basic", credential=target),
-                    )
-                    for target in settings.sandbox.git
-                ),
-                *_substitutions(settings, placeholders),
-            ],
-        )
+        await vault.install(sandbox, assistant, placeholders)
     except BaseException:
         await sandbox.kill()
         await sandbox.close()
         raise
-    logger.info("Created sandbox %s for scope %s", sandbox.id, scope)
+    logger.info("Created %s sandbox %s for assistant %s", adapter.name, sandbox.id, scope)
     return sandbox
 
 
-def _substitutions(settings: Settings, placeholders: dict[str, str]) -> list[CredentialBinding]:
-    names: dict[str, list[str]] = {}
-    for name, secret in settings.sandbox.secrets.items():
-        for host in dict.fromkeys(secret.hosts):
-            names.setdefault(host, []).append(name)
-    return [
-        CredentialBinding(
-            name=f"secrets:{host}",
-            match=CredentialMatch(hosts=[host]),
-            auth=CredentialAuth(
-                type="passthrough",
-                substitutions=[
-                    CredentialSubstitution.model_validate(
-                        {"credential": name, "placeholder": placeholders[name], "in": ["header"]}
-                    )
-                    for name in listed
-                ],
-            ),
-        )
-        for host, listed in names.items()
-    ]
-
-
-def _logins(settings: Settings) -> dict[str, str]:
-    return {
-        host: base64.b64encode(f"{git.username}:{git.token.get_secret_value()}".encode()).decode()
-        for host, git in settings.sandbox.git.items()
-    }
-
-
-def _matches(info: SandboxInfo, fingerprint: str) -> bool:
-    image = info.image.image if info.image else None
-    return image == IMAGE and (info.metadata or {}).get("agentos.fingerprint") == fingerprint
-
-
-def _idle(settings: Settings) -> timedelta | None:
-    return None if settings.sandbox.resident else env.idle
-
-
-def _fingerprint(settings: Settings) -> str:
+def _fingerprint(adapter: Adapter, assistant: Assistant) -> str:
+    sandbox = assistant.sandbox
     shape = {
-        "gateway": str(settings.gateway.url),
-        "key": settings.gateway.key.get_secret_value(),
-        "provider": server.PROVIDER,
+        "image": adapter.image,
+        "gateway": [str(assistant.gateway.url), adapter.protocol(assistant), assistant.gateway.key.get_secret_value()],
         "sandbox": {
-            **settings.sandbox.model_dump(exclude={"secrets", "git"}),
-            "egress": sorted(set(settings.sandbox.egress)),
+            **sandbox.model_dump(exclude={"secrets", "git"}),
             "secrets": {
                 name: [secret.value.get_secret_value(), sorted(set(secret.hosts))]
-                for name, secret in settings.sandbox.secrets.items()
+                for name, secret in sandbox.secrets.items()
             },
-            **({"git": _logins(settings)} if settings.sandbox.git else {}),
+            "git": vault.logins(assistant),
         },
-        "pinned": settings.pinned,
         "mount": env.host,
-        "assistant": home.ASSISTANT,
+        "bridge": [bridge.PORT, bridge.HOME],
     }
-    return sign(json.dumps(shape, sort_keys=True))[:32]
+    return _sign(json.dumps(shape, sort_keys=True))[:32]
+
+
+def _sign(message: str) -> str:
+    return hmac.new(env.key.get_secret_value().encode(), message.encode(), hashlib.sha256).hexdigest()

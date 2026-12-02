@@ -1,17 +1,21 @@
 [project]
 name = "codex"
 version = "0.1.0"
-description = "Codex through codex app-server in OpenSandbox sandboxes, as a graph served by Zorvex"
+description = "Codex, Claude Code and Deep Agents Code through ACP in OpenSandbox sandboxes, as graphs served by Zorvex"
 requires-python = ">=3.12"
 
 dependencies = [
     "zorvex-cli>=0.0.10",
     "langchain-core>=1.8.5",
     "langgraph>=1.2.24",
-    "codex-python[websocket]>=1.167.0",
     "opensandbox>=1.3.0",
     "pydantic>=2.14.4",
     "httpx>=0.29.0",
+    "websockets>=15.0.1",
+    "tomli-w>=1.2.0",
+    "agent-client-protocol>=1.1.0",
+    "langchain>=1.0.0",
+    "mcp>=2.3.0",
 ]
 
 [tool.uv]
@@ -35,9 +39,10 @@ ignore = ["E501", "ARG001", "ARG002"]
 known-first-party = ["agent"]
 
 [tool.pyright]
-include = ["src"]
+include = ["src", "bridge"]
 extraPaths = ["src"]
 pythonVersion = "3.12"
+pythonPlatform = "Linux"
 typeCheckingMode = "strict"
 reportMissingTypeStubs = false
 venvPath = "."

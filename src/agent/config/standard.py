@@ -1,12 +1,25 @@
 import re
 from enum import StrEnum
-from typing import Annotated, Any
+from typing import Annotated, Any, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, SecretStr
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    SecretStr,
+    StringConstraints,
+    model_validator,
+)
 
 
 class _Strict(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True)
+
+
+type Name = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
+REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(:-[^}]*)?\}")
 
 
 class Permission(StrEnum):
@@ -16,9 +29,15 @@ class Permission(StrEnum):
     PLAN = "plan"
 
 
+class Protocol(StrEnum):
+    OPENAI = "openai"
+    ANTHROPIC = "anthropic"
+
+
 class Gateway(_Strict):
     url: HttpUrl
     key: SecretStr
+    protocol: Protocol | None = None
 
 
 class Model(_Strict):
@@ -57,10 +76,16 @@ class Sandbox(_Strict):
 
     cpu: Annotated[str, AfterValidator(_cpu)] = "2"
     memory: Annotated[str, AfterValidator(_memory)] = "4Gi"
-    egress: list[str] = Field(default_factory=list[str])
     resident: bool = False
-    secrets: dict[str, Secret] = Field(default_factory=dict[str, Secret])
+    env: dict[Name, str] = Field(default_factory=dict[Name, str])
+    secrets: dict[Name, Secret] = Field(default_factory=dict[Name, Secret])
     git: dict[str, Git] = Field(default_factory=dict[str, Git])
+
+    @model_validator(mode="after")
+    def _distinct(self) -> Self:
+        if shared := sorted(self.env.keys() & self.secrets.keys()):
+            raise ValueError(f"sandbox.env and sandbox.secrets both define {', '.join(shared)}")
+        return self
 
 
 class Tool(_Strict):

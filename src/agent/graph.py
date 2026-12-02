@@ -1,27 +1,33 @@
-import uuid
-from dataclasses import dataclass
-from typing import Annotated, Any, NotRequired, TypedDict
+import asyncio
+from typing import Annotated, Any, Final, NotRequired, TypedDict, cast
 
-from codex.app_server import (
-    AppServerRpcError,
-    AppServerThreadForkOptions,
-    AppServerThreadResumeOptions,
-    AppServerThreadStartOptions,
-    AppServerTurnError,
-    AsyncAppServerClient,
-    AsyncAppServerThread,
-    AsyncTurnStream,
+import acp
+from acp.schema import (
+    ClientCapabilities,
+    ElicitationCapabilities,
+    ElicitationFormCapabilities,
+    FileSystemCapabilities,
+    Implementation,
+    PromptResponse,
 )
-from codex.protocol import types as protocol
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 from langgraph.graph import END, START, StateGraph, add_messages
+from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
-from opensandbox import Sandbox
+from langgraph.store.base import BaseStore
 
-from agent.config.adapter import Settings, adapt
-from agent.config.standard import Assistant
-from agent.sandbox import home, lifecycle, workspace
-from agent.session import content, human, stream
+from agent import files, sandbox
+from agent.adapters import ADAPTERS, Adapter
+from agent.config import Assistant
+from agent.session import Client, Session, Transcript, Turn, ask, blocks, history, instruction, servers
+
+CAPABILITIES: Final = ClientCapabilities(
+    fs=FileSystemCapabilities(read_text_file=False, write_text_file=False),
+    terminal=False,
+    elicitation=ElicitationCapabilities(form=ElicitationFormCapabilities()),
+)
+INFO: Final = Implementation(name="agent", version="0.1.0")
+SESSIONS: Final = ("sessions",)
 
 
 class Input(TypedDict):
@@ -30,115 +36,74 @@ class Input(TypedDict):
 
 class State(Input):
     session: NotRequired[str]
+    workspace: NotRequired[str]
     head: NotRequired[str | None]
-    turn: NotRequired[human.Turn | None]
+    turn: NotRequired[Turn | None]
 
 
-@dataclass(frozen=True)
-class Prompt:
-    id: str
-    message: HumanMessage | None
-    paused: human.Turn | None
+async def run(adapter: Adapter, state: State, runtime: Runtime[Assistant]) -> dict[str, Any]:
+    assistant = runtime.context
+    adapter.check(assistant)
+    info, server = runtime.execution_info, runtime.server_info
+    if server is None or info is None or info.thread_id is None:
+        raise RuntimeError(f"A {adapter.name} run needs its thread and assistant")
+    thread, scope = info.thread_id, server.assistant_id
+    turn = _turn(state)
+    prompt = turn["prompt"]
+    source, workspace = state.get("session"), state.get("workspace")
+    cwd = sandbox.path(thread)
 
-    @property
-    def answers(self) -> list[human.Answer]:
-        return self.paused["answers"] if self.paused else []
-
-
-@dataclass(frozen=True)
-class Runner:
-    client: AsyncAppServerClient
-    sandbox: Sandbox
-    settings: Settings
-    cwd: str
-    head: str | None
-
-    async def open(self, session: str | None) -> AsyncAppServerThread:
-        found = await self.read(session) if session else None
-        if found is None:
-            options = AppServerThreadStartOptions(
-                cwd=self.cwd, config=self.settings.config, dynamic_tools=list(self.settings.tools)
-            )
-            return await self.client.start_thread(options)
-        if found.cwd.root != self.cwd:
-            await workspace.copy(self.sandbox, found.cwd.root, self.cwd)
-            return await self.fork(found)
-        if _diverged(found, self.head):
-            return await self.fork(found)
-        options = AppServerThreadResumeOptions(cwd=self.cwd, config=self.settings.config)
-        return await self.client.resume_thread(found.id, options)
-
-    async def read(self, session: str) -> protocol.Thread | None:
+    await asyncio.to_thread(files.render, adapter, assistant, scope)
+    lease = await sandbox.acquire(scope, adapter, assistant)
+    copied = workspace is not None and workspace != cwd
+    if workspace is not None and copied:
+        await sandbox.copy(lease.sandbox, workspace, cwd)
+    if source is not None and await _diverged(runtime.store, source, state.get("head")):
+        source = None
+    transcript = Transcript(prompt)
+    client = Client(transcript, turn["answers"], assistant.tools)
+    async with (
+        sandbox.connect(lease, thread, adapter.launch(assistant)) as socket,
+        acp.connect_to_agent(cast(acp.Client, client), socket, use_unstable_protocol=True) as connection,
+    ):
         try:
-            return await self.client.read_thread(session, include_turns=True)
-        except AppServerRpcError:
-            return None
-
-    async def fork(self, source: protocol.Thread) -> AsyncAppServerThread:
-        origin = await self.client.resume_thread(source.id)
-        options = AppServerThreadForkOptions(cwd=self.cwd, config=self.settings.config, last_turn_id=self.head)
-        return await origin.fork(options)
-
-    async def follow(self, thread: AsyncAppServerThread, prompt: Prompt) -> AsyncTurnStream | None:
-        current = stream.active(thread)
-        if prompt.paused and current and current.id == prompt.paused["id"]:
-            return stream.attach(self.client, thread, current)
-        if current:
-            await stream.abandon(self.client, thread.id, current)
-        if prompt.message is None:
-            return None
-        if self.settings.review is not None:
-            return await thread.review(target=self.settings.review)
-        options = self.settings.options(prompt.id, thread.snapshot.model)
-        return await thread.run(content.inputs(prompt.message.content), options)
-
-
-async def run(state: State, runtime: Runtime[Assistant]) -> dict[str, Any]:
-    settings = adapt(runtime.context)
-    thread = runtime.execution_info.thread_id if runtime.execution_info else None
-    if runtime.server_info is None or thread is None:
-        raise RuntimeError("A Codex run needs its thread and assistant")
-    prompt = _prompt(state)
-    head = state.get("head")
-    waiting: human.Turn | None = None
-    reason: str | None = None
-
-    lease = await lifecycle.acquire(runtime.server_info.assistant_id, settings)
-    async with lifecycle.connect(lease) as client:
-        cwd = await workspace.prepare(lease.sandbox, thread)
-        problems = await home.sync(lease.sandbox)
-        relay = stream.Relay(client, human.Inbox(client, prompt.answers), prompt.id)
-        runner = Runner(client, lease.sandbox, settings, cwd, head)
-        codex = await runner.open(state.get("session"))
-        turn = await runner.follow(codex, prompt)
-        if turn is None:
-            reason = "the turn waiting for an answer is no longer running"
-        else:
+            agent = await connection.initialize(
+                protocol_version=acp.PROTOCOL_VERSION, client_capabilities=CAPABILITIES, client_info=INFO
+            )
+            current = Session(connection, agent, cwd, servers(assistant.tools, agent.agent_capabilities))
+            fresh = await current.open(source, fork=copied)
+            client.session = current.id
+            content = turn["content"]
+            if fresh or not content:
+                await current.configure(adapter.options(assistant))
+                content = _content(state, prompt, assistant, seeded=fresh and "session" in state)
             try:
-                outcome = await relay.run(turn)
-            except AppServerTurnError as error:
-                reason = str(error)
-            else:
-                if isinstance(outcome, protocol.Turn):
-                    reason = stream.failure(outcome)
-                    head = outcome.id
-                else:
-                    waiting = human.Turn(id=turn.turn_id, prompt=prompt.id, request=outcome, answers=prompt.answers)
+                outcome = await current.prompt(content, client)
+            except acp.RequestError as error:
+                outcome = error
+        except ConnectionError as error:
+            raise ConnectionError(socket.reason or str(error)) from error
 
-    transcript = relay.transcript
-    if problems:
-        notice = "\n".join(["Skipped while syncing the assistant directory:", *(f"- {item}" for item in problems)])
-        transcript.insert(0, AIMessage(id=str(uuid.uuid4()), content=notice))
-    if reason:
-        transcript.append(AIMessage(id=str(uuid.uuid4()), content=f"Codex stopped: {reason}"))
-    return {"session": codex.id, "head": head, "messages": transcript, "turn": waiting}
+    update: dict[str, Any] = {"session": current.id, "workspace": cwd}
+    if isinstance(outcome, dict):
+        waiting = Turn(prompt=prompt, content=content, request=outcome, answers=turn["answers"])
+        return {**update, "messages": transcript.messages(), "turn": waiting}
+    if isinstance(outcome, PromptResponse):
+        messages, reason = transcript.messages(outcome.usage), outcome.stop_reason
+    else:
+        messages, reason = transcript.messages(), str(outcome)
+    if reason != "end_turn":
+        messages.append(AIMessage(id=f"{prompt}-stop", content=f"The agent stopped: {reason}"))
+    if runtime.store is not None:
+        await runtime.store.aput(SESSIONS, current.id, {"head": prompt})
+    return {**update, "head": prompt, "messages": messages, "turn": None}
 
 
 async def answer(state: State) -> dict[str, Any]:
     turn = state.get("turn")
     if turn is None:
-        raise RuntimeError("No Codex turn is waiting for an answer")
-    return {"turn": human.ask(turn)}
+        raise RuntimeError("No turn is waiting for an answer")
+    return {"turn": ask(turn)}
 
 
 def route(state: State) -> str:
@@ -146,29 +111,48 @@ def route(state: State) -> str:
     return "human" if turn and turn["request"] else END
 
 
-def _diverged(thread: protocol.Thread, head: str | None) -> bool:
-    ids = [turn.id for turn in thread.turns]
-    after = thread.turns[ids.index(head) + 1 :] if head in ids else thread.turns
-    return head is not None and any(turn.status.root == "completed" for turn in after)
+def build(adapter: Adapter) -> CompiledStateGraph[State, Assistant, Input, State]:
+    async def agent(state: State, runtime: Runtime[Assistant]) -> dict[str, Any]:
+        return await run(adapter, state, runtime)
+
+    return (
+        StateGraph(State, input_schema=Input, context_schema=Assistant)
+        .add_node(adapter.name, agent)  # pyright: ignore[reportUnknownMemberType]
+        .add_node("human", answer)  # pyright: ignore[reportUnknownMemberType]
+        .add_edge(START, adapter.name)
+        .add_conditional_edges(adapter.name, route, ["human", END])
+        .add_edge("human", adapter.name)
+        .compile(name=adapter.name)  # pyright: ignore[reportUnknownMemberType]
+    )
 
 
-def _prompt(state: State) -> Prompt:
-    messages, turn = state["messages"], state.get("turn")
-    asked = [message.id for message in messages if isinstance(message, HumanMessage)]
+async def _diverged(store: BaseStore | None, source: str, head: str | None) -> bool:
+    item = await store.aget(SESSIONS, source) if store is not None else None
+    return item is not None and item.value.get("head") != head
+
+
+def _turn(state: State) -> Turn:
+    turn = state.get("turn")
+    asked = [message.id for message in state["messages"] if isinstance(message, HumanMessage)]
     if turn and asked and asked[-1] == turn["prompt"]:
-        return Prompt(id=turn["prompt"], message=None, paused=turn)
-    latest = messages[-1] if messages else None
+        return turn
+    latest = state["messages"][-1] if state["messages"] else None
     if not isinstance(latest, HumanMessage) or latest.id is None:
-        raise ValueError("Codex acts on the thread's latest message, which must be a user message")
-    return Prompt(id=latest.id, message=latest, paused=None)
+        raise ValueError("A run acts on the thread's latest message, which must be a user message")
+    return Turn(prompt=latest.id, content=[], request=None, answers={})
 
 
-graph = (
-    StateGraph(State, input_schema=Input, context_schema=Assistant)
-    .add_node("codex", run)  # pyright: ignore[reportUnknownMemberType]
-    .add_node("human", answer)  # pyright: ignore[reportUnknownMemberType]
-    .add_edge(START, "codex")
-    .add_conditional_edges("codex", route, ["human", END])
-    .add_edge("human", "codex")
-    .compile(name="codex")  # pyright: ignore[reportUnknownMemberType]
-)
+def _content(state: State, prompt: str, assistant: Assistant, *, seeded: bool) -> list[dict[str, Any]]:
+    messages = state["messages"]
+    index = next(index for index, message in enumerate(messages) if message.id == prompt)
+    parts = blocks(messages[index])
+    if seeded and index:
+        parts.insert(0, history(messages[:index]))
+    if assistant.output is not None:
+        parts.append(instruction(assistant.output))
+    return [part.model_dump(mode="json", by_alias=True, exclude_none=True) for part in parts]
+
+
+codex = build(ADAPTERS["codex"])
+claude = build(ADAPTERS["claude"])
+deepagents = build(ADAPTERS["deepagents"])
