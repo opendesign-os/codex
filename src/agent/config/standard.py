@@ -76,6 +76,7 @@ class Sandbox(_Strict):
 
     cpu: Annotated[str, AfterValidator(_cpu)] = "2"
     memory: Annotated[str, AfterValidator(_memory)] = "4Gi"
+    egress: list[str] | None = None
     resident: bool = False
     env: dict[Name, str] = Field(default_factory=dict[Name, str])
     secrets: dict[Name, Secret] = Field(default_factory=dict[Name, Secret])

@@ -16,6 +16,7 @@ from opensandbox.models.sandboxes import (
     CredentialProxyConfig,
     Host,
     NetworkPolicy,
+    NetworkRule,
     SandboxFilter,
     SandboxInfo,
     Volume,
@@ -133,7 +134,7 @@ async def _create(adapter: Adapter, assistant: Assistant, metadata: dict[str, st
         resource=assistant.sandbox.model_dump(include={"cpu", "memory"}),
         volumes=[home],
         entrypoint=bridge.entrypoint(_sign(f"bridge:{scope}:{metadata['agentos.nonce']}")),
-        network_policy=NetworkPolicy(defaultAction="allow"),
+        network_policy=_network(assistant),
         credential_proxy=CredentialProxyConfig(enabled=True),
         connection_config=CONNECTION,
     )
@@ -145,6 +146,15 @@ async def _create(adapter: Adapter, assistant: Assistant, metadata: dict[str, st
         raise
     logger.info("Created %s sandbox %s for assistant %s", adapter.name, sandbox.id, scope)
     return sandbox
+
+
+def _network(assistant: Assistant) -> NetworkPolicy:
+    sandbox = assistant.sandbox
+    if sandbox.egress is None:
+        return NetworkPolicy(defaultAction="allow")
+    hosts = [host for secret in sandbox.secrets.values() for host in secret.hosts]
+    allowed = dict.fromkeys((assistant.gateway.url.host or "", *sandbox.egress, *hosts, *sandbox.git))
+    return NetworkPolicy(defaultAction="deny", egress=[NetworkRule(action="allow", target=host) for host in allowed])
 
 
 def _fingerprint(adapter: Adapter, assistant: Assistant) -> str:
