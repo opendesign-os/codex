@@ -130,8 +130,11 @@ COMMIT;
 
 ## 沙箱
 
-- **镜像**是 `opensandbox-codex:<version>`，由 `docker-compose.yml` 构建，里面只有 Python、git、curl 和 Codex。`<version>` 是
-  `uv.lock` 锁定的 `openai-codex-cli-bin` 版本，`docker-compose.yml` 里 `CODEX_VERSION` 的默认值要和它一致。
+- **镜像**是 `opensandbox-codex:<version>`，由 `docker-compose.yml` 构建，里面有 Python、Node.js 26（npm，pnpm 和 yarn 由 corepack
+  按项目的 `packageManager` 提供）、git、curl 和 Codex。`<version>` 是 `uv.lock` 锁定的 `openai-codex-cli-bin` 版本，
+  `docker-compose.yml` 里 `CODEX_VERSION` 的默认值要和它一致。
+- **装依赖**：源的主机要加进 `sandbox.egress`，如 npm、pnpm 用的 `registry.npmjs.org`，yarn 2 及以上的 `repo.yarnpkg.com`，pip 用的
+  `pypi.org` 和 `files.pythonhosted.org`。没有编译工具，要现场编译的原生依赖装不上。
 - **数据**：只有 assistant 目录持久。工作区和 Codex 的 home（含会话）在沙箱自己的文件系统里，沙箱停止或被替换时一起删除，之后线程
   从新的工作区和会话开始。
 - **停止**：非常驻沙箱闲置 `SANDBOX_IDLE` 后停止，下次运行时重建；常驻沙箱一直运行，直到被替换或手动删除。
@@ -293,7 +296,7 @@ env_vars = ["DOCS_TOKEN"]
 - `bearer_token_env_var` 发 `Authorization: Bearer <变量>`，变量没配时这个 server 起不来；`env_http_headers` 把变量放进指定的头，
   没配时不发这个头。stdio server 只拿得到 `env_vars` 列出的变量，它放进请求头发往 `hosts` 的占位符同样会被换成真值。
 - 不在 `secrets` 的 `hosts` 里的 server 主机要加进 `sandbox.egress`，插件里的 MCP server 也一样。
-- 镜像里没有 `npx`、`uvx`，用它们启动的 stdio server 起不来，要用先装进 `docker-compose.yml` 的沙箱镜像。
+- 用 `npx` 启动的 stdio server 首次运行要从 npm 下载，`registry.npmjs.org` 要在 `sandbox.egress` 里；镜像里没有 `uvx`。
 - 线程里的工具名是 `mcp__<server>__<tool>`。
 
 ### 插件

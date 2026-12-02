@@ -33,11 +33,19 @@ services:
 
         ARG CODEX_VERSION
 
+        COPY --from=node:26-bookworm-slim /usr/local/bin/node /usr/local/bin/
+        COPY --from=node:26-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+
         RUN apt-get update && apt-get install -y --no-install-recommends \
                 ca-certificates \
                 curl \
                 git \
-            && rm -rf /var/lib/apt/lists/*
+                libatomic1 \
+            && rm -rf /var/lib/apt/lists/* \
+            && ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+            && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+            && npm install -g corepack \
+            && corepack enable
 
         RUN pip install --no-cache-dir "openai-codex-cli-bin==$${CODEX_VERSION}" \
          && ln -sf "$$(python -c 'from codex_cli_bin import bundled_codex_path as p; print(p())')" /usr/local/bin/codex \
@@ -45,7 +53,7 @@ services:
          && if [ -n "$$helpers" ]; then for f in "$$helpers"/*; do ln -sf "$$f" /usr/local/bin/; done; fi \
          && codex --version
 
-        ENV HOME=/data/home
+        ENV HOME=/data/home COREPACK_ENABLE_DOWNLOAD_PROMPT=0
         WORKDIR /data/workspace
     command: ["codex", "--version"]
     restart: "no"
