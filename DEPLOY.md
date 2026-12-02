@@ -41,7 +41,7 @@ COMPOSE_PROFILES=server
 BUILD_PROXY=
 ```
 
-- `SANDBOX_MOUNT_PATH` 填第 1 步建的目录，必须是 Linux 绝对路径。
+- `SANDBOX_MOUNT_PATH` 填 `/srv/codex`，不带 `.agent`：服务在它下面用 `.agent/<assistant_id>/`。必须是 Linux 绝对路径。
 - `COMPOSE_PROFILES=server` 必填；不要设 `CODEX_VERSION`；能直接访问外网时 `BUILD_PROXY` 留空；值里有 `$` 的用单引号括起来。
 - 数据库密码里有 `@`、`:`、`/`、`#`、`?`、`%` 时，先编码再填：
   `python3 -c "import getpass, urllib.parse; print(urllib.parse.quote(getpass.getpass('密码: '), safe=''))"`
@@ -72,7 +72,18 @@ curl -s http://127.0.0.1:2027/runs/wait -H 'x-api-key: <API_KEY>' -H 'Content-Ty
   -d '{"assistant_id": "codex", "input": {"messages": [{"role": "user", "content": "Reply with only OK."}]}}'
 ```
 
-第一次要创建沙箱，比较慢；返回的最后一条消息是 `OK` 即成功。
+第一次要创建沙箱，比较慢；返回的最后一条消息是 `OK` 即成功。然后检查沙箱：
+
+```bash
+S=$(docker ps --format '{{.Names}}' | grep -E '^sandbox-' | grep -v '^sandbox-egress-' | head -1)
+docker exec $S sh -c 'codex --version; node -v; git --version'          # 镜像里的工具
+docker exec $S cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/cpu.max     # 4Gi 是 4294967296，2 核是 200000 100000
+docker exec $S ls /etc/codex                                            # assistant 目录已挂进来
+docker exec $S printenv OPENAI_API_KEY                                  # 只能看到占位符，看不到真 key
+docker exec $S curl -sS -o /dev/null -w '%{http_code}\n' https://registry.npmjs.org/   # 加进 sandbox.egress 后是 200
+docker exec $S git ls-remote https://github.com/<owner>/<私有仓库>.git   # 配了 sandbox.git 后能列出分支
+docker logs $S                                                          # app-server 日志
+```
 
 ## 6. 对外访问
 
