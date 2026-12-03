@@ -46,7 +46,37 @@ curl -s http://127.0.0.1:2027/ok
 
 ## 4. 配置 assistant
 
-在外部 PostgreSQL 上执行 README「Assistant」里的 SQL，填入模型网关；指令、MCP 和 skill 用 README「Agent 配置」的文件接口上传。
+三个系统 assistant（`assistant_id` 写图名）由服务启动时创建，不能用 API 改。在外部 PostgreSQL 上执行下面的 SQL：不存在就创建，
+已存在就更新它们的 context，并各记一个新版本。执行前把网关、key 和模型换掉，context 的字段见 README「Assistant」：
+
+```sql
+WITH input (assistant_id, graph_id, description, context) AS (
+  VALUES
+    ('f8f5e886-a5d1-5e80-8aab-644bfb974d07', 'codex',
+     'Codex through codex-acp, in one OpenSandbox sandbox per assistant, an ACP session and workspace per thread',
+     '{"gateway": {"url": "https://<OpenAI 兼容网关>/v1", "key": "<key>", "protocol": "openai"}, "model": {"name": "<模型>"}}'::jsonb),
+    ('c8812d71-ac6b-520d-980f-ff1930047ec7', 'claude',
+     'Claude Code through claude-agent-acp, in one OpenSandbox sandbox per assistant, an ACP session and workspace per thread',
+     '{"gateway": {"url": "https://<Anthropic 兼容网关>/v1", "key": "<key>", "protocol": "anthropic"}, "model": {"name": "<模型>"}}'::jsonb),
+    ('b973adb2-a1d8-5807-9d58-01b52fdc5947', 'deepagents',
+     'Deep Agents Code through dcode --acp, in one OpenSandbox sandbox per assistant, an ACP session and workspace per thread',
+     '{"gateway": {"url": "https://<OpenAI 兼容网关>/v1", "key": "<key>", "protocol": "openai"}, "model": {"name": "<模型>"}}'::jsonb)
+),
+saved AS (
+  INSERT INTO codex.assistant AS a (assistant_id, name, description, graph_id, context, user_id, metadata)
+  SELECT assistant_id, graph_id, description, graph_id, context, 'system', '{"created_by": "system"}'::jsonb
+  FROM input
+  ON CONFLICT (assistant_id) DO UPDATE
+  SET context = excluded.context,
+      version = (SELECT coalesce(max(v.version), a.version) + 1 FROM codex.assistant_versions AS v WHERE v.assistant_id = a.assistant_id),
+      updated_at = now()
+  RETURNING a.assistant_id, a.version, a.graph_id, a.config, a.context, a.metadata, a.name, a.description
+)
+INSERT INTO codex.assistant_versions (assistant_id, version, graph_id, config, context, metadata, name, description)
+SELECT assistant_id, version, graph_id, config, context, metadata, name, description FROM saved;
+```
+
+指令、MCP、skill 和插件用 README「Agent 配置」的文件接口上传。
 
 ## 5. 验证
 

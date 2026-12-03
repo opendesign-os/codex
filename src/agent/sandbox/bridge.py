@@ -13,6 +13,7 @@ from websockets.exceptions import ConnectionClosed
 PORT: Final = 8080
 SCRIPT: Final = "/opt/bridge/bridge.py"
 HOME: Final = "/etc/agent/home"
+RELAYS: Final = "/run/agent"
 
 
 class Socket:
@@ -41,6 +42,14 @@ class Socket:
 
 def entrypoint(token: str) -> list[str]:
     return ["python3", "-I", SCRIPT, "--port", str(PORT), "--digest", hashlib.sha256(token.encode()).hexdigest()]
+
+
+def address(server: str) -> str:
+    return f"{RELAYS}/{server}.sock"
+
+
+def relay(server: str) -> list[str]:
+    return ["socat", "STDIO", f"UNIX-CONNECT:{address(server)}"]
 
 
 async def ready(sandbox: Sandbox) -> bool:

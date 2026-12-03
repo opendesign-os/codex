@@ -1,9 +1,16 @@
 from typing import ClassVar
 
-from agent.adapters.base import Adapter, Launch
+from agent.adapters.base import CALL, STARTUP, Adapter, Launch
 from agent.config import Assistant, Permission, Protocol
 
 VERSION = "0.114.0"
+MODELS = (
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+)
 
 
 class Claude(Adapter):
@@ -12,6 +19,7 @@ class Claude(Adapter):
     image = f"opensandbox-claude:{VERSION}"
     config = ".claude/settings.json"
     protocols = (Protocol.ANTHROPIC,)
+    plugin = ("claude", "plugin")
     modes: ClassVar[dict[Permission, dict[str, str]]] = {
         Permission.AUTO: {"mode": "bypassPermissions"},
         Permission.EDIT: {"mode": "acceptEdits"},
@@ -20,15 +28,17 @@ class Claude(Adapter):
     }
 
     def env(self, assistant: Assistant, key: str) -> dict[str, str]:
-        return {
-            "ANTHROPIC_BASE_URL": str(assistant.gateway.url).rstrip("/"),
-            "ANTHROPIC_AUTH_TOKEN": key,
-            "IS_SANDBOX": "1",
-        }
+        return {"ANTHROPIC_BASE_URL": self.base(assistant), "ANTHROPIC_AUTH_TOKEN": key, "IS_SANDBOX": "1"}
 
     def launch(self, assistant: Assistant) -> Launch:
         model = assistant.model.name
-        return Launch(["claude-agent-acp"], {"ANTHROPIC_MODEL": model} if model else {})
+        pinned = dict.fromkeys(MODELS, model) if model else {}
+        settings = {
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            "MCP_TIMEOUT": str(STARTUP * 1000),
+            "MCP_TOOL_TIMEOUT": str(CALL * 1000),
+        }
+        return Launch(["claude-agent-acp"], {**settings, **pinned})
 
     def options(self, assistant: Assistant) -> dict[str, str]:
         effort = assistant.model.effort

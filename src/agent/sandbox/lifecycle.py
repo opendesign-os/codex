@@ -4,7 +4,7 @@ import hmac
 import json
 import logging
 import secrets
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Collection
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import timedelta
@@ -37,29 +37,35 @@ CONNECTION: Final = ConnectionConfig()
 class Lease:
     sandbox: Sandbox
     token: str
-    idle: timedelta | None
+    ttl: timedelta | None
 
 
 async def acquire(scope: str, adapter: Adapter, assistant: Assistant) -> Lease:
     labels = {"agentos.project": PROJECT, "agentos.scope": scope}
-    idle = None if assistant.sandbox.resident else env.idle
+    ttl = assistant.sandbox.ttl
     fingerprint = _fingerprint(adapter, assistant)
     found = await _prune(labels, adapter.image, fingerprint)
     if found is None:
         nonce = secrets.token_hex(16)
+        token = _sign(f"bridge:{scope}:{nonce}")
         metadata = {**labels, "agentos.nonce": nonce, "agentos.fingerprint": fingerprint}
-        sandbox = await _create(adapter, assistant, metadata, idle)
+        sandbox = await _create(adapter, assistant, metadata, token)
     else:
-        nonce = (found.metadata or {})["agentos.nonce"]
+        token = _sign(f"bridge:{scope}:{(found.metadata or {})['agentos.nonce']}")
         sandbox = await Sandbox.connect(found.id, connection_config=CONNECTION)
-        if idle:
-            await sandbox.renew(idle)
-    return Lease(sandbox, _sign(f"bridge:{scope}:{nonce}"), idle)
+        if ttl:
+            await sandbox.renew(ttl)
+    return Lease(sandbox, token, ttl)
 
 
 @asynccontextmanager
-async def connect(lease: Lease, thread: str, launch: Launch) -> AsyncGenerator[Socket]:
-    spec = {"command": launch.command, "env": launch.env, "cwd": workspace.path(thread)}
+async def connect(lease: Lease, thread: str, launch: Launch, servers: Collection[str]) -> AsyncGenerator[Socket]:
+    spec = {
+        "command": launch.command,
+        "env": launch.env,
+        "cwd": workspace.path(thread),
+        "servers": {server: bridge.address(server) for server in servers},
+    }
     try:
         async with _keepalive(lease), bridge.connect(lease.sandbox, lease.token, thread, spec) as socket:
             yield socket
@@ -69,16 +75,16 @@ async def connect(lease: Lease, thread: str, launch: Launch) -> AsyncGenerator[S
 
 @asynccontextmanager
 async def _keepalive(lease: Lease) -> AsyncGenerator[None]:
-    idle = lease.idle
-    if idle is None:
+    ttl = lease.ttl
+    if ttl is None:
         yield
         return
 
     async def renew() -> None:
         while True:
-            await asyncio.sleep(idle.total_seconds() / 3)
+            await asyncio.sleep(ttl.total_seconds() / 3)
             try:
-                await lease.sandbox.renew(idle)
+                await lease.sandbox.renew(ttl)
             except Exception:
                 logger.exception("Failed to renew sandbox %s", lease.sandbox.id)
 
@@ -111,7 +117,7 @@ async def _prune(labels: dict[str, str], image: str, fingerprint: str) -> Sandbo
         await manager.close()
 
 
-async def _create(adapter: Adapter, assistant: Assistant, metadata: dict[str, str], idle: timedelta | None) -> Sandbox:
+async def _create(adapter: Adapter, assistant: Assistant, metadata: dict[str, str], token: str) -> Sandbox:
     scope = metadata["agentos.scope"]
     placeholders = vault.issue(assistant)
     home = Volume(
@@ -122,7 +128,7 @@ async def _create(adapter: Adapter, assistant: Assistant, metadata: dict[str, st
     )
     sandbox = await Sandbox.create(
         adapter.image,
-        timeout=idle,
+        timeout=assistant.sandbox.ttl,
         ready_timeout=timedelta(minutes=2),
         health_check=bridge.ready,
         env={
@@ -133,7 +139,7 @@ async def _create(adapter: Adapter, assistant: Assistant, metadata: dict[str, st
         metadata=metadata,
         resource=assistant.sandbox.model_dump(include={"cpu", "memory"}),
         volumes=[home],
-        entrypoint=bridge.entrypoint(_sign(f"bridge:{scope}:{metadata['agentos.nonce']}")),
+        entrypoint=bridge.entrypoint(token),
         network_policy=_network(assistant),
         credential_proxy=CredentialProxyConfig(enabled=True),
         connection_config=CONNECTION,
@@ -163,7 +169,8 @@ def _fingerprint(adapter: Adapter, assistant: Assistant) -> str:
         "image": adapter.image,
         "gateway": [str(assistant.gateway.url), adapter.protocol(assistant), assistant.gateway.key.get_secret_value()],
         "sandbox": {
-            **sandbox.model_dump(exclude={"secrets", "git", "egress"}),
+            **sandbox.model_dump(exclude={"secrets", "git", "egress", "ttl"}),
+            "resident": sandbox.ttl is None,
             "network": _network(assistant).model_dump(by_alias=True, exclude_none=True),
             "secrets": {
                 name: [secret.value.get_secret_value(), sorted(set(secret.hosts))]

@@ -1,13 +1,20 @@
 import argparse
 import asyncio
 import contextlib
+import functools
 import hashlib
 import hmac
 import itertools
 import json
 import os
+import re
+import shlex
 import shutil
+import socket
+import struct
+import subprocess
 import sys
+import threading
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable
@@ -37,10 +44,14 @@ LIMIT = 64 << 20
 SOURCE = Path("/etc/agent/home")
 HOME = Path.home()
 STATE = HOME / ".agent-home.json"
+SETUP = ".agent/setup.json"
 INITIALIZE = AGENT_METHODS["initialize"]
 PROMPT = AGENT_METHODS["session_prompt"]
 CANCEL = AGENT_METHODS["session_cancel"]
 STOP = PROTOCOL_METHODS["cancel_request"]
+MCP = CLIENT_METHODS["mcp_message"]
+NAME = re.compile(r"[A-Za-z0-9_-]+")
+CREDENTIALS = struct.Struct("3i")
 OPENERS = tuple(AGENT_METHODS[name] for name in ("session_new", "session_load", "session_resume", "session_fork"))
 REUSED = (AGENT_METHODS["session_load"], AGENT_METHODS["session_resume"])
 CANCELLED = RequestError.request_cancelled().to_error_obj()
@@ -85,7 +96,8 @@ class Agent:
         self.pipe = pipe
         self.socket: ServerConnection | None = None
         self.calls: dict[int, Call] = {}
-        self.asks: dict[Any, Message] = {}
+        self.asks: dict[Any, tuple[Message, ServerConnection | None]] = {}
+        self.relays: dict[str, asyncio.Future[Message]] = {}
         self.journal: list[Message] = []
         self.initialized: Message | None = None
         self.sessions: dict[str, Message] = {}
@@ -120,7 +132,7 @@ class Agent:
         params = cast(Message, message.get("params") or {})
         if method is None:
             if self.asks.pop(key, None) is not None:
-                await self.pipe.sender.send(message)
+                await self.reply(message)
             return
         if key is None:
             await self.notify(socket, message)
@@ -156,6 +168,31 @@ class Agent:
             message = {**message, "params": {**params, "requestId": call.number}}
         await self.pipe.sender.send(message)
 
+    async def forward(self, server: str, message: Message) -> Message:
+        key = f"relay-{next(self.numbers)}"
+        inner = {"serverId": server, "requestId": str(message["id"]), "method": message["method"]}
+        if "params" in message:
+            inner["params"] = message["params"]
+        waiter = self.relays[key] = asyncio.get_running_loop().create_future()
+        try:
+            async with self.lock:
+                await self.route({"jsonrpc": "2.0", "id": key, "method": MCP, "params": inner})
+            outcome = await waiter
+        finally:
+            self.relays.pop(key, None)
+            self.asks.pop(key, None)
+        result = cast(Message, outcome.get("result") or {})
+        error = outcome.get("error") or result.get("error")
+        body = {"error": error} if error is not None else {"result": result.get("result", {})}
+        return {"jsonrpc": "2.0", "id": message["id"], **body}
+
+    async def reply(self, message: Message) -> None:
+        waiter = self.relays.get(message["id"])
+        if waiter is None:
+            await self.pipe.sender.send(message)
+        elif not waiter.done():
+            waiter.set_result(message)
+
     def orphan(self, params: Message) -> Call | None:
         return next(
             (
@@ -175,6 +212,8 @@ class Agent:
             for message in self.journal:
                 if "id" not in message or message["id"] in self.asks:
                     await send(socket, message)
+                if message.get("id") in self.asks:
+                    self.asks[message["id"]] = (message, socket)
             if call.reply is not None:
                 await send(socket, {**call.reply, "id": key})
                 self.calls.pop(call.number, None)
@@ -190,11 +229,13 @@ class Agent:
             call.dropped = True
         for session in dict.fromkeys(call.params.get("sessionId") for call in stale):
             await self.pipe.sender.send({"jsonrpc": "2.0", "method": CANCEL, "params": {"sessionId": session}})
-        for key, ask in list(self.asks.items()):
+        for key, (ask, target) in list(self.asks.items()):
+            if target is not None and target is self.socket:
+                continue
             del self.asks[key]
             refusal = REFUSALS.get(ask["method"])
             outcome = {"result": refusal} if refusal is not None else {"error": CANCELLED}
-            await self.pipe.sender.send({"jsonrpc": "2.0", "id": key, **outcome})
+            await self.reply({"jsonrpc": "2.0", "id": key, **outcome})
         for call in stale:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(call.done.wait(), 30)
@@ -203,15 +244,14 @@ class Agent:
     async def pump(self) -> None:
         try:
             while line := await self.pipe.reader.readline():
-                try:
-                    message = json.loads(line)
-                except ValueError:
+                if (message := load(line)) is None:
                     print(f"[{self.thread}] not JSON-RPC: {line[:200]!r}", file=sys.stderr, flush=True)
                     continue
-                if isinstance(message, dict):
-                    async with self.lock:
-                        await self.route(cast(Message, message))
+                async with self.lock:
+                    await self.route(message)
         finally:
+            for waiter in self.relays.values():
+                waiter.cancel()
             code = await self.pipe.process.wait()
             tail = next((line for line in reversed(self.errors) if line.strip()), "")
             reason = f"The agent exited with {code}: {tail}".encode()[:120].decode(errors="ignore")
@@ -223,7 +263,7 @@ class Agent:
     async def route(self, message: Message) -> None:
         if "method" in message:
             if "id" in message:
-                self.asks[message["id"]] = message
+                self.asks[message["id"]] = (message, self.socket)
             self.journal.append(message)
             if self.socket is not None:
                 await send(self.socket, message)
@@ -263,6 +303,8 @@ class Agent:
 
 agents: dict[str, Agent] = {}
 locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+listeners: dict[str, asyncio.Future[asyncio.Server]] = {}
+syncing = threading.Lock()
 
 
 async def send(socket: ServerConnection, message: Message) -> bool:
@@ -273,28 +315,96 @@ async def send(socket: ServerConnection, message: Message) -> bool:
     return True
 
 
+def load(raw: str | bytes) -> Message | None:
+    try:
+        message = json.loads(raw)
+    except ValueError:
+        return None
+    return cast(Message, message) if isinstance(message, dict) else None
+
+
+async def listen(server: str, path: str) -> None:
+    if path not in listeners:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        serving = asyncio.start_unix_server(functools.partial(relay, server), path=path, limit=LIMIT)
+        listeners[path] = asyncio.ensure_future(serving)
+    await listeners[path]
+
+
+async def relay(server: str, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    agent = owner(writer.get_extra_info("socket"))
+    try:
+        while agent is not None and (line := await reader.readline()):
+            message = load(line)
+            if message is not None and "method" in message and "id" in message:
+                writer.write(json.dumps(await agent.forward(server, message)).encode() + b"\n")
+                await writer.drain()
+    finally:
+        writer.close()
+
+
+def owner(connection: socket.socket) -> Agent | None:
+    pid, _, _ = CREDENTIALS.unpack(connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, CREDENTIALS.size))
+    owners = {agent.pipe.process.pid: agent for agent in agents.values()}
+    while pid > 1 and pid not in owners:
+        pid = parent(pid)
+    return owners.get(pid)
+
+
+def parent(pid: int) -> int:
+    try:
+        return int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
 def sync() -> str:
-    pointer = SOURCE / "current"
-    if not pointer.is_file():
-        return ""
-    version = pointer.read_text().strip()
-    state = cast(Message, json.loads(STATE.read_text())) if STATE.is_file() else {}
-    if state.get("version") == version:
+    with syncing:
+        pointer = SOURCE / "current"
+        if not pointer.is_file():
+            return ""
+        version = pointer.read_text().strip()
+        state = cast(Message, json.loads(STATE.read_text())) if STATE.is_file() else {}
+        if state.get("version") == version:
+            return version
+        origin = SOURCE / version
+        setup = cast(Message, json.loads((origin / SETUP).read_text()))
+        installed = cast(dict[str, list[str]], state.get("uninstall", {}))
+        wanted = cast(dict[str, list[str]], setup["uninstall"])
+        for name in installed.keys() - wanted.keys():
+            execute(installed[name])
+        files = sorted(path.relative_to(origin).as_posix() for path in origin.rglob("*") if path.is_file())
+        for stale in set(state.get("files", [])) - set(files):
+            (HOME / stale).unlink(missing_ok=True)
+        for name in files:
+            target = HOME / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(origin / name, target)
+        for command in cast(list[list[str]], setup["install"]):
+            execute(command)
+        STATE.write_text(json.dumps({"version": version, "files": files, "uninstall": wanted}))
         return version
-    origin = SOURCE / version
-    files = sorted(path.relative_to(origin).as_posix() for path in origin.rglob("*") if path.is_file())
-    for stale in set(state.get("files", [])) - set(files):
-        (HOME / stale).unlink(missing_ok=True)
-    for name in files:
-        target = HOME / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(origin / name, target)
-    HOME.mkdir(parents=True, exist_ok=True)
-    STATE.write_text(json.dumps({"version": version, "files": files}))
-    return version
+
+
+def execute(command: list[str]) -> None:
+    for attempt in range(3):
+        time.sleep(5 * attempt)
+        try:
+            done = subprocess.run(command, cwd=HOME, capture_output=True, text=True, timeout=600, check=False)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            code, output = None, str(error)
+        else:
+            code, output = done.returncode, (done.stdout + done.stderr).strip()[-400:]
+        print(
+            f"[setup] {shlex.join(command)} attempt {attempt + 1} exited {code}: {output}", file=sys.stderr, flush=True
+        )
+        if code == 0:
+            return
 
 
 async def acquire(thread: str, spec: Message) -> Agent:
+    for server, path in cast(dict[str, str], spec["servers"]).items():
+        await listen(server, path)
     async with locks[thread]:
         version = await asyncio.to_thread(sync)
         agent = agents.get(thread)
@@ -321,12 +431,8 @@ async def handle(socket: ServerConnection) -> None:
         await previous.close(4000, "Superseded by a newer connection")
     try:
         async for raw in socket:
-            try:
-                message = json.loads(raw)
-            except ValueError:
-                continue
-            if isinstance(message, dict):
-                await agent.receive(socket, cast(Message, message))
+            if (message := load(raw)) is not None:
+                await agent.receive(socket, message)
     except ConnectionClosed:
         pass
     finally:
@@ -336,14 +442,10 @@ async def handle(socket: ServerConnection) -> None:
 
 
 def parse(header: str) -> Message | None:
-    try:
-        spec = json.loads(header)
-    except ValueError:
+    spec = load(header)
+    if spec is None:
         return None
-    if not isinstance(spec, dict):
-        return None
-    spec = cast(Message, spec)
-    command, env, cwd = spec.get("command"), spec.get("env"), spec.get("cwd")
+    command, env, cwd, servers = spec.get("command"), spec.get("env"), spec.get("cwd"), spec.get("servers")
     if (
         not isinstance(command, list)
         or not command
@@ -351,6 +453,11 @@ def parse(header: str) -> Message | None:
     ):
         return None
     if not isinstance(env, dict) or not all(isinstance(value, str) for value in cast(Message, env).values()):
+        return None
+    if not isinstance(servers, dict) or not all(
+        isinstance(path, str) and path.startswith("/") and NAME.fullmatch(name)
+        for name, path in cast(dict[str, Any], servers).items()
+    ):
         return None
     return spec if isinstance(cwd, str) and cwd.startswith("/") else None
 
@@ -365,7 +472,9 @@ def guard(digest: str) -> Callable[[ServerConnection, Request], Response | None]
         if not request.path.startswith("/threads/") or request.path == "/threads/":
             return connection.respond(HTTPStatus.NOT_FOUND, "Connect to /threads/<thread_id>\n")
         if parse(request.headers.get("X-Agent", "")) is None:
-            return connection.respond(HTTPStatus.BAD_REQUEST, "X-Agent needs command, env and an absolute cwd\n")
+            return connection.respond(
+                HTTPStatus.BAD_REQUEST, "X-Agent needs command, env, an absolute cwd and servers\n"
+            )
         return None
 
     return check
@@ -388,8 +497,12 @@ async def main() -> None:
     parser.add_argument("--digest", required=True, help="SHA-256 of the bearer token, in hex")
     parser.add_argument("--idle", type=float, default=900, help="Seconds an unused agent lives")
     args = parser.parse_args()
-    async with serve(handle, "0.0.0.0", args.port, process_request=guard(args.digest), max_size=None):
-        await reap(args.idle)
+    cron = await asyncio.create_subprocess_exec("crond", "-f", "-L", "/dev/stderr")
+    try:
+        async with serve(handle, "0.0.0.0", args.port, process_request=guard(args.digest), max_size=None):
+            await reap(args.idle)
+    finally:
+        cron.terminate()
 
 
 if __name__ == "__main__":

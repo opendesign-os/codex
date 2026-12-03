@@ -1,5 +1,4 @@
 import os
-from datetime import timedelta
 from pathlib import PurePosixPath, PureWindowsPath
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
@@ -18,7 +17,6 @@ class Env(BaseModel):
     token: SecretStr = Field(validation_alias="API_KEY", min_length=32)
     key: SecretStr = Field(validation_alias="OPEN_SANDBOX_API_KEY")
     mount: str = Field(validation_alias="SANDBOX_MOUNT_PATH")
-    idle: timedelta = Field(default=timedelta(hours=1), validation_alias="SANDBOX_IDLE")
 
     @property
     def host(self) -> str:

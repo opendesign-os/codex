@@ -19,7 +19,7 @@ from langgraph.store.base import BaseStore
 from agent import files, sandbox
 from agent.adapters import ADAPTERS, Adapter
 from agent.config import Assistant
-from agent.session import Client, Session, Transcript, Turn, ask, blocks, history, instruction, servers
+from agent.session import Client, Session, Transcript, Turn, ask, blocks, history, instruction
 
 CAPABILITIES: Final = ClientCapabilities(
     fs=FileSystemCapabilities(read_text_file=False, write_text_file=False),
@@ -50,27 +50,28 @@ async def run(adapter: Adapter, state: State, runtime: Runtime[Assistant]) -> di
     thread, scope = info.thread_id, server.assistant_id
     turn = _turn(state)
     prompt = turn["prompt"]
-    source, workspace = state.get("session"), state.get("workspace")
     cwd = sandbox.path(thread)
+    source, workspace = state.get("session"), state.get("workspace", cwd)
 
-    await asyncio.to_thread(files.render, adapter, assistant, scope)
+    transcript = Transcript(prompt)
+    client = Client(transcript, turn["answers"], assistant.tools, {files.SERVER: files.Server(scope, assistant)})
+    relays = {name: sandbox.relay(name) for name in client.servers}
+    await asyncio.to_thread(files.render, adapter, assistant, scope, relays)
     lease = await sandbox.acquire(scope, adapter, assistant)
-    copied = workspace is not None and workspace != cwd
-    if workspace is not None and copied:
+    copied = workspace != cwd
+    if copied:
         await sandbox.copy(lease.sandbox, workspace, cwd)
     if source is not None and await _diverged(runtime.store, source, state.get("head")):
         source = None
-    transcript = Transcript(prompt)
-    client = Client(transcript, turn["answers"], assistant.tools)
     async with (
-        sandbox.connect(lease, thread, adapter.launch(assistant)) as socket,
+        sandbox.connect(lease, thread, adapter.launch(assistant), relays) as socket,
         acp.connect_to_agent(cast(acp.Client, client), socket, use_unstable_protocol=True) as connection,
     ):
         try:
             agent = await connection.initialize(
                 protocol_version=acp.PROTOCOL_VERSION, client_capabilities=CAPABILITIES, client_info=INFO
             )
-            current = Session(connection, agent, cwd, servers(assistant.tools, agent.agent_capabilities))
+            current = Session(connection, agent, cwd)
             fresh = await current.open(source, fork=copied)
             client.session = current.id
             content = turn["content"]

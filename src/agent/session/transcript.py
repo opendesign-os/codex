@@ -45,7 +45,7 @@ class Call:
 
     @property
     def name(self) -> str:
-        return self.kind if self.kind in STANDARD else self.tool or "other"
+        return self.kind if self.kind in STANDARD else self.tool or self.title or "other"
 
     @property
     def args(self) -> dict[str, Any]:
@@ -62,13 +62,17 @@ class Call:
                 return self.raw or ({"title": self.title} if self.title else {})
 
     def apply(self, update: Update) -> None:
-        self.kind = update.kind or self.kind
+        meta = update.field_meta or {}
+        raw = _args(update.raw_input)
+        if meta.get("is_mcp_tool_call"):
+            self.kind, raw = "other", _args(raw.get("arguments"))
+        else:
+            self.kind = update.kind or self.kind
         self.tool = update.name or self.tool
         self.title = update.title or self.title
-        self.raw = _args(update.raw_input) or self.raw
+        self.raw = raw or self.raw
         self.paths = list(dict.fromkeys([*self.paths, *_paths(update, self.raw)]))
         self.output = _output(update) or self.output
-        meta = update.field_meta or {}
         delta = cast(dict[str, Any], meta.get("terminal_output_delta") or {}).get("data")
         self.terminal += delta if isinstance(delta, str) else ""
         self.status = update.status or self.status

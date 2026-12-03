@@ -1,4 +1,6 @@
+import base64
 import re
+from datetime import timedelta
 from enum import StrEnum
 from typing import Annotated, Any, Self
 
@@ -68,6 +70,9 @@ class Git(_Strict):
     username: str = "x-access-token"
     token: SecretStr
 
+    def basic(self) -> str:
+        return base64.b64encode(f"{self.username}:{self.token.get_secret_value()}".encode()).decode()
+
 
 class Sandbox(_Strict):
     model_config = ConfigDict(
@@ -77,7 +82,7 @@ class Sandbox(_Strict):
     cpu: Annotated[str, AfterValidator(_cpu)] = "2"
     memory: Annotated[str, AfterValidator(_memory)] = "4Gi"
     egress: list[str] = Field(default_factory=list[str])
-    resident: bool = False
+    ttl: Annotated[timedelta, Field(ge=timedelta(minutes=1))] | None = timedelta(minutes=30)
     env: dict[Name, str] = Field(default_factory=dict[Name, str])
     secrets: dict[Name, Secret] = Field(default_factory=dict[Name, Secret])
     git: dict[str, Git] = Field(default_factory=dict[str, Git])
@@ -86,6 +91,26 @@ class Sandbox(_Strict):
     def _distinct(self) -> Self:
         if shared := sorted(self.env.keys() & self.secrets.keys()):
             raise ValueError(f"sandbox.env and sandbox.secrets both define {', '.join(shared)}")
+        return self
+
+    @property
+    def variables(self) -> set[str]:
+        return self.env.keys() | self.secrets.keys()
+
+
+type Marketplace = Annotated[str, StringConstraints(pattern=r"^[^@\s/]+$")]
+type Repository = Annotated[str, StringConstraints(pattern=r"^https://\S+\.git$")]
+type Plugin = Annotated[str, StringConstraints(pattern=r"^[^@\s]+@[^@\s/]+$")]
+
+
+class Plugins(_Strict):
+    marketplaces: dict[Marketplace, Repository] = Field(default_factory=dict[Marketplace, Repository])
+    plugins: list[Plugin] = Field(default_factory=list[Plugin])
+
+    @model_validator(mode="after")
+    def _registered(self) -> Self:
+        if unknown := sorted({plugin.partition("@")[2] for plugin in self.plugins} - self.marketplaces.keys()):
+            raise ValueError(f"plugins come from marketplaces that are not registered: {', '.join(unknown)}")
         return self
 
 

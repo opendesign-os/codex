@@ -85,9 +85,8 @@ async def _change(assistant_id: UUID, edit: Callable[[Path], list[str]]) -> list
         sandbox = Sandbox.model_validate(cast(dict[str, Any], found["context"] or {}).get("sandbox", {}))
     except ValueError as error:
         raise HTTPException(400, f"The assistant's sandbox settings are not valid: {error}") from None
-    names = sandbox.secrets.keys() | sandbox.env.keys()
     try:
-        return await asyncio.to_thread(change, found["assistant_id"], edit, lambda tree: check(tree, names))
+        return await asyncio.to_thread(change, found["assistant_id"], edit, lambda tree: check(tree, sandbox.variables))
     except Invalid as error:
         raise HTTPException(400, str(error)) from None
 

@@ -2,7 +2,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any
 
 from acp import CreateElicitationResponse, MessageMcpResponse, RequestError
 from acp.client.connection import ClientSideConnection
@@ -15,6 +15,8 @@ from acp.schema import (
     ForkSessionResponse,
     InitializeResponse,
     LoadSessionResponse,
+    McpError,
+    McpErrorResponse,
     NewSessionResponse,
     PermissionOption,
     PromptRequest,
@@ -34,17 +36,19 @@ from pydantic import BaseModel
 from agent.config import Tool
 from agent.session import human, tools
 from agent.session.human import Request
-from agent.session.tools import McpServer
+from agent.session.tools import SERVER, Server, Tools
 from agent.session.transcript import Transcript
 
 type Opened = NewSessionResponse | LoadSessionResponse | ResumeSessionResponse | ForkSessionResponse
 
 
 class Client:
-    def __init__(self, transcript: Transcript, answers: dict[str, Decision], tools: list[Tool]) -> None:
+    def __init__(
+        self, transcript: Transcript, answers: dict[str, Decision], tools: list[Tool], servers: dict[str, Server]
+    ) -> None:
         self.transcript = transcript
         self.answers = answers
-        self.tools = tools
+        self.servers = servers | ({SERVER: Tools(tools, self._decide)} if tools else {})
         self.session = ""
         self.write = get_stream_writer()
         self.waiting: asyncio.Future[Request] = asyncio.get_running_loop().create_future()
@@ -91,16 +95,10 @@ class Client:
         tool_call_id: str | None = None,
         **kwargs: Any,
     ) -> MessageMcpResponse:
-        call = params or {}
-        if (reply := tools.answer(self.tools, server_id, method, call)) is not None:
-            return reply
-        name = str(call.get("name"))
-        args = cast(dict[str, Any], call.get("arguments") or {})
-        action = ActionRequest(name=name, args=args, description=human.describe(name, args))
-        decision = await self._decide(
-            human.key("tool", [server_id, request_id, call]), human.review(action, ["respond", "reject"])
-        )
-        return tools.outcome(decision)
+        server = self.servers.get(server_id)
+        if server is None:
+            return McpErrorResponse(error=McpError(code=-32602, message=f"No MCP server {server_id}"))
+        return await tools.answer(server, request_id, method, params or {})
 
     async def _decide(self, key: str, value: HITLRequest) -> Decision:
         if (decision := self.answers.get(key)) is not None:
@@ -116,7 +114,6 @@ class Session:
     connection: ClientSideConnection
     agent: InitializeResponse
     cwd: str
-    servers: list[McpServer]
     id: str = ""
     options: list[SessionConfigOptionSelect | SessionConfigOptionBoolean] = field(
         default_factory=list[SessionConfigOptionSelect | SessionConfigOptionBoolean]
@@ -126,13 +123,13 @@ class Session:
     async def open(self, source: str | None, *, fork: bool) -> bool:
         if source is not None and (proceed := self._continuation(fork)) is not None:
             try:
-                opened = await proceed(session_id=source, cwd=self.cwd, mcp_servers=self.servers)
+                opened = await proceed(session_id=source, cwd=self.cwd, mcp_servers=[])
             except RequestError:
                 pass
             else:
                 self._take(getattr(opened, "session_id", None) or source, opened)
                 return False
-        opened = await self.connection.new_session(cwd=self.cwd, mcp_servers=self.servers)
+        opened = await self.connection.new_session(cwd=self.cwd, mcp_servers=[])
         self._take(opened.session_id, opened)
         return True
 

@@ -1,4 +1,3 @@
-import base64
 import secrets
 from typing import Final, Literal
 
@@ -24,10 +23,7 @@ def issue(assistant: Assistant) -> dict[str, str]:
 
 
 def logins(assistant: Assistant) -> dict[str, str]:
-    return {
-        host: base64.b64encode(f"{git.username}:{git.token.get_secret_value()}".encode()).decode()
-        for host, git in assistant.sandbox.git.items()
-    }
+    return {host: git.basic() for host, git in assistant.sandbox.git.items()}
 
 
 async def install(sandbox: Sandbox, assistant: Assistant, placeholders: dict[str, str]) -> None:

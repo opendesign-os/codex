@@ -4,17 +4,25 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, Final, TypedDict, cast
 
 import tomli_w
 
-from agent.config import Assistant, Permission, Protocol
+from agent.config import Assistant, Permission, Plugins, Protocol
+
+STARTUP: Final = 120
+CALL: Final = 600
 
 
 @dataclass(frozen=True)
 class Launch:
     command: list[str]
     env: dict[str, str]
+
+
+class Setup(TypedDict):
+    install: list[list[str]]
+    uninstall: dict[str, list[str]]
 
 
 class Adapter(ABC):
@@ -24,12 +32,19 @@ class Adapter(ABC):
     config: ClassVar[str]
     protocols: ClassVar[tuple[Protocol, ...]]
     modes: ClassVar[dict[Permission, dict[str, str]]]
+    plugin: ClassVar[tuple[str, ...]]
+    install: ClassVar[str] = "install"
+    uninstall: ClassVar[str] = "uninstall"
 
     def protocol(self, assistant: Assistant) -> Protocol:
         chosen = assistant.gateway.protocol or self.protocols[0]
         if chosen not in self.protocols:
             raise ValueError(f"{self.name} reaches its gateway over {' or '.join(self.protocols)}, not {chosen}")
         return chosen
+
+    def base(self, assistant: Assistant) -> str:
+        url = str(assistant.gateway.url).rstrip("/")
+        return url.removesuffix("/v1") if self.protocol(assistant) is Protocol.ANTHROPIC else url
 
     def check(self, assistant: Assistant) -> None:
         self.protocol(assistant)
@@ -45,18 +60,17 @@ class Adapter(ABC):
     def options(self, assistant: Assistant) -> dict[str, str]:
         return dict(self.modes[assistant.permission])
 
-    def settings(self, assistant: Assistant) -> dict[str, Any]:
-        return {
-            "image": self.image,
-            "gateway": str(assistant.gateway.url),
-            "protocol": self.protocol(assistant),
-            "extension": self.extension(assistant),
-        }
+    def setup(self, plugins: Plugins) -> Setup:
+        markets = [[*self.plugin, "marketplace", "add", source] for source in plugins.marketplaces.values()]
+        return Setup(
+            install=markets + [[*self.plugin, self.install, name] for name in plugins.plugins],
+            uninstall={name: [*self.plugin, self.uninstall, name] for name in plugins.plugins},
+        )
 
     def extension(self, assistant: Assistant) -> dict[str, Any]:
         return assistant.extensions.get(self.name, {})
 
-    def render(self, assistant: Assistant, home: Path) -> None:
+    def render(self, assistant: Assistant, plugins: Plugins, home: Path) -> None:
         if extension := self.extension(assistant):
             rewrite(home / self.config, lambda current: merge(current, extension))
 

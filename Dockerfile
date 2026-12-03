@@ -27,6 +27,7 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
     && apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
+        git \
         libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 

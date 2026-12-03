@@ -1,16 +1,9 @@
-from typing import Any, Final
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any, Final, Protocol, cast
 
-from acp.schema import (
-    AcpMcpServer,
-    AgentCapabilities,
-    HttpMcpServer,
-    McpError,
-    McpErrorResponse,
-    McpResultResponse,
-    McpServerStdio,
-    SseMcpServer,
-)
-from langchain.agents.middleware.human_in_the_loop import Decision
+from acp.schema import McpError, McpErrorResponse, McpResultResponse
+from langchain.agents.middleware.human_in_the_loop import ActionRequest, Decision, HITLRequest
 from mcp.types import (
     LATEST_PROTOCOL_VERSION,
     CallToolResult,
@@ -25,60 +18,72 @@ from mcp.types import Tool as Definition
 from pydantic import BaseModel
 
 from agent.config import Tool
+from agent.session import human
 
 SERVER: Final = "tools"
 
-type McpServer = HttpMcpServer | SseMcpServer | AcpMcpServer | McpServerStdio
+
+class Server(Protocol):
+    async def describe(self) -> tuple[Implementation, list[Definition], str | None]: ...
+
+    async def call(self, request: str, name: str, arguments: dict[str, Any]) -> CallToolResult: ...
 
 
-def servers(tools: list[Tool], capabilities: AgentCapabilities | None) -> list[McpServer]:
-    if not tools:
-        return []
-    if capabilities is None or capabilities.mcp_capabilities is None or not capabilities.mcp_capabilities.acp:
-        raise ValueError("The agent cannot call the assistant's tools: it has no MCP over ACP")
-    return [AcpMcpServer(type="acp", name=SERVER, server_id=SERVER)]
+@dataclass(frozen=True)
+class Tools:
+    tools: list[Tool]
+    decide: Callable[[str, HITLRequest], Awaitable[Decision]]
+
+    async def describe(self) -> tuple[Implementation, list[Definition], str | None]:
+        listed = [
+            Definition(name=tool.name, description=tool.description, input_schema=tool.parameters)
+            for tool in self.tools
+        ]
+        return Implementation(name=SERVER, version="1.0.0"), listed, None
+
+    async def call(self, request: str, name: str, arguments: dict[str, Any]) -> CallToolResult:
+        if not any(tool.name == name for tool in self.tools):
+            return text(f"No tool {name}", failed=True)
+        action = ActionRequest(name=name, args=arguments, description=human.describe(name, arguments))
+        decision = await self.decide(
+            human.key("tool", [SERVER, request, name, arguments]), human.review(action, ["respond", "reject"])
+        )
+        match decision:
+            case {"type": "respond", "message": str() as message}:
+                return text(message)
+            case {"type": "reject", "message": str() as message}:
+                return text(message, failed=True)
+            case _:
+                return text("The user declined the tool call", failed=True)
 
 
-def answer(
-    tools: list[Tool], server: str, method: str, params: dict[str, Any]
-) -> McpResultResponse | McpErrorResponse | None:
-    if server != SERVER:
-        return McpErrorResponse(error=McpError(code=-32602, message=f"No MCP server {server}"))
+async def answer(
+    server: Server, request: str, method: str, params: dict[str, Any]
+) -> McpResultResponse | McpErrorResponse:
     match method:
         case "initialize":
+            info, _, instructions = await server.describe()
             version = str(params.get("protocolVersion", LATEST_PROTOCOL_VERSION))
-            info = Implementation(name=SERVER, version="1.0.0")
+            capabilities = ServerCapabilities(tools=ToolsCapability())
             return _result(
                 InitializeResult(
-                    protocol_version=version, capabilities=ServerCapabilities(tools=ToolsCapability()), server_info=info
+                    protocol_version=version, capabilities=capabilities, server_info=info, instructions=instructions
                 )
             )
         case "tools/list":
-            listed = [
-                Definition(name=tool.name, description=tool.description, input_schema=tool.parameters) for tool in tools
-            ]
+            _, listed, _ = await server.describe()
             return _result(ListToolsResult(tools=listed))
+        case "tools/call":
+            arguments = cast(dict[str, Any], params.get("arguments") or {})
+            return _result(await server.call(request, str(params.get("name")), arguments))
         case "ping":
             return McpResultResponse(result={})
-        case "tools/call" if any(tool.name == params.get("name") for tool in tools):
-            return None
-        case "tools/call":
-            return _result(
-                CallToolResult(content=[TextContent(type="text", text=f"No tool {params.get('name')}")], is_error=True)
-            )
         case _:
             return McpErrorResponse(error=McpError(code=-32601, message=f"Method not found: {method}"))
 
 
-def outcome(decision: Decision) -> McpResultResponse:
-    match decision:
-        case {"type": "respond", "message": str() as text}:
-            failed = False
-        case {"type": "reject", "message": str() as text}:
-            failed = True
-        case _:
-            text, failed = "The user declined the tool call", True
-    return _result(CallToolResult(content=[TextContent(type="text", text=text)], is_error=failed))
+def text(content: str, *, failed: bool = False) -> CallToolResult:
+    return CallToolResult(content=[TextContent(type="text", text=content)], is_error=failed)
 
 
 def _result(model: BaseModel) -> McpResultResponse:

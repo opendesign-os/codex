@@ -1,4 +1,4 @@
+from agent.config.context import REFERENCE, Assistant, Permission, Plugins, Protocol, Sandbox, Tool
 from agent.config.env import env
-from agent.config.standard import REFERENCE, Assistant, Permission, Protocol, Sandbox, Tool
 
-__all__ = ["REFERENCE", "Assistant", "Permission", "Protocol", "Sandbox", "Tool", "env"]
+__all__ = ["REFERENCE", "Assistant", "Permission", "Plugins", "Protocol", "Sandbox", "Tool", "env"]
