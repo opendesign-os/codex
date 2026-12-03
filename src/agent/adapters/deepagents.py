@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
-from agent.adapters.base import CALL, Adapter, Launch, rewrite
+from agent.adapters.base import CALL, Adapter, Launch, merge, rewrite
 from agent.config import Assistant, Permission, Plugins, Protocol
 
 VERSION = "0.2.16"
@@ -38,12 +38,12 @@ class Deepagents(Adapter):
         return {credential: key, url: self.base(assistant)}
 
     def launch(self, assistant: Assistant) -> Launch:
-        model = f"{self.protocol(assistant)}:{assistant.model.name}"
         approve = ["--yolo"] if assistant.permission is Permission.AUTO else []
-        command = ["dcode", "--acp", "-a", "agent", "--model", model, *approve]
-        return Launch(command, {"DEEPAGENTS_CODE_MCP_TOOL_TIMEOUT": str(CALL)})
+        return Launch(["dcode", "--acp", "-a", "agent", *approve], {"DEEPAGENTS_CODE_MCP_TOOL_TIMEOUT": str(CALL)})
 
     def render(self, assistant: Assistant, plugins: Plugins, home: Path) -> None:
+        model = {"models": {"default": f"{self.protocol(assistant)}:{assistant.model.name}"}}
+        rewrite(home / self.config, lambda current: merge(current, model))
         super().render(assistant, plugins, home)
         if (home / SERVERS).is_file():
             rewrite(home / SERVERS, _trusted)

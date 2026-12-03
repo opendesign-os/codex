@@ -1,4 +1,3 @@
-import json
 import re
 from pathlib import Path
 from typing import Any, ClassVar, cast
@@ -30,33 +29,30 @@ class Codex(Adapter):
         return {"OPENAI_API_KEY": key}
 
     def launch(self, assistant: Assistant) -> Launch:
-        model, effort = assistant.model.name, assistant.model.effort
-        if model:
-            config: dict[str, Any] = {"model": model}
-        else:
-            base = self.base(assistant)
-            catalog = {**_provider(base), "model_catalog_url": f"{base}/models"}
-            config = {"model_providers": {"gateway": catalog}, "features": {"api_key_model_discovery": True}}
-        if effort:
-            config["model_reasoning_effort"] = effort
-        return Launch(["codex-acp"], {"CODEX_CONFIG": json.dumps(config)})
+        return Launch(["codex-acp"], {})
 
     def render(self, assistant: Assistant, plugins: Plugins, home: Path) -> None:
+        base = self.base(assistant)
+        provider = {"name": "gateway", "base_url": base, "env_key": "OPENAI_API_KEY"}
         settings: dict[str, Any] = {
             "model_provider": "gateway",
-            "model_providers": {"gateway": _provider(self.base(assistant))},
+            "model_providers": {"gateway": provider},
             "shell_environment_policy": {"ignore_default_excludes": True},
             "mcp_optional_startup_grace_ms": 0,
         }
+        model, effort = assistant.model.name, assistant.model.effort
+        if model:
+            settings["model"] = model
+        else:
+            provider["model_catalog_url"] = f"{base}/models"
+            settings["features"] = {"api_key_model_discovery": True}
+        if effort:
+            settings["model_reasoning_effort"] = effort
         if plugins.marketplaces:
             markets = {name: {"source_type": "git", "source": url} for name, url in plugins.marketplaces.items()}
             settings["marketplaces"] = markets
         extension = self.extension(assistant)
         rewrite(home / self.config, lambda current: merge(merge(_servers(current), settings), extension))
-
-
-def _provider(base: str) -> dict[str, str]:
-    return {"name": "gateway", "base_url": base, "env_key": "OPENAI_API_KEY"}
 
 
 def _servers(config: dict[str, Any]) -> dict[str, Any]:

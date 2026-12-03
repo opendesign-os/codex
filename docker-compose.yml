@@ -30,6 +30,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
       OPENSANDBOX_SERVER_API_KEY: ${OPEN_SANDBOX_API_KEY:?}
+    labels:
+      agentos.mount: ${SANDBOX_MOUNT_PATH:?}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     configs:

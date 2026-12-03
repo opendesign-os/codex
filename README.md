@@ -54,7 +54,7 @@ context 是服务配置和所有密钥，按 `src/agent/config/context.py` 校�
 | 字段 | 说明 |
 |---|---|
 | `gateway` | `url`、`key`、`protocol`。`url` 按 OpenAI 的写法到 `/v1`，走 Anthropic 格式时自动去掉 `/v1`，所以同时支持两种格式的网关（如 LiteLLM）三家可以共用一份。codex 只用 `openai`（Responses API），claude 只用 `anthropic`（Messages API），deepagents 都行，默认 `openai`。端口只能是 443 或 80；网关在本机时主机写 `host.docker.internal` |
-| `model` | `name`、`effort`。codex 不设 `name` 时从网关的 `GET /models` 选；claude 设了 `name` 时 opus、sonnet、haiku 三档和子 agent 都用它；deepagents 必须设 `name`，不支持 `effort` |
+| `model` | `name`、`effort`。写进各家的用户级配置，会话和沙箱里新起的 `codex`、`claude`、`dcode` 进程（脚本、插件、定时任务）都用它。codex 不设 `name` 时从网关的 `GET /models` 选；claude 设了 `name` 时 opus、sonnet、haiku 三档和子 agent 都用它；deepagents 必须设 `name`，不支持 `effort` |
 | `permission` | `auto`（默认）、`edit`、`ask`、`plan`，见下表 |
 | `sandbox` | `image` 镜像档位，`low`、`medium`（默认）或 `high`，见「沙箱」；`cpu`、`memory`，默认 `2`、`4Gi`；`egress` 出网白名单，空表示不限；`ttl` 最后一次运行后保留多久，默认 30 分钟，写 ISO 8601 时长（如 `PT2H`）或秒数，至少 1 分钟，`null` 为常驻；`env` 普通环境变量；`secrets`、`git` 见「凭据」 |
 | `tools` | 客户端工具 `{"name", "description", "parameters"}`，由人答复结果 |
@@ -188,7 +188,7 @@ rulesync 之后，适配器补上它覆盖不到的部分：
 
 | | claude | codex | deepagents |
 |---|---|---|---|
-| 网关和模型 | 环境变量 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN`，模型名同时填进各档模型的变量 | `config.toml` 里的 provider `gateway` | 环境变量 `OPENAI_*` 或 `ANTHROPIC_*`，`--model <协议>:<模型>` |
+| 网关和模型 | 环境变量 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN`；`settings.json` 的 `env` 里把模型名填进各档模型的变量 | `config.toml` 里的 provider `gateway`，以及 `model`、`model_reasoning_effort` | 环境变量 `OPENAI_*` 或 `ANTHROPIC_*`；`config.toml` 的 `[models] default = "<协议>:<模型>"` |
 | MCP 启动超时 2 分钟 | `MCP_TIMEOUT` | `startup_timeout_sec`；并设 `mcp_optional_startup_grace_ms = 0`，否则每轮只等 1 秒，没起来的服务器这一轮看不到 | 不限时 |
 | MCP 调用超时 10 分钟 | `MCP_TOOL_TIMEOUT` | `tool_timeout_sec` | `DEEPAGENTS_CODE_MCP_TOOL_TIMEOUT` |
 | `mcp.jsonc` 里的 `${变量}` | 原样支持 | 不展开，用 `sh` 包一层 | 原样支持；启动 MCP 时会清掉环境变量，补上 `SSL_CERT_FILE`、`REQUESTS_CA_BUNDLE` |

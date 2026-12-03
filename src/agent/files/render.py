@@ -139,6 +139,7 @@ def _digest(adapter: Adapter, assistant: Assistant, roots: Sequence[Path]) -> st
         "harness": adapter.name,
         "image": adapter.image,
         "gateway": [str(assistant.gateway.url), adapter.protocol(assistant)],
+        "model": assistant.model.model_dump(),
         "extension": adapter.extension(assistant),
     }
     hasher = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode())
