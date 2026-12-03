@@ -3,7 +3,7 @@ x-proxy: &proxy
   https_proxy: ${BUILD_PROXY:-}
 
 x-sandbox: &sandbox
-  profiles: ["sandbox"]
+  scale: 0
 
 x-codex: &codex
   <<: *proxy

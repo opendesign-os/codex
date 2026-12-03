@@ -39,14 +39,13 @@ vi .env
 ## 3. 启动
 
 ```bash
-docker compose --profile sandbox build
 docker compose up -d --build --wait
 curl -s http://127.0.0.1:2027/ok
 ```
 
-第一条构建三个 harness 的 `low`、`medium`、`high` 九个沙箱镜像，只出镜像、不起容器，共约 7 GB 磁盘（同一 harness 的三档共用
-底层，每个 `high` 多 1.4 GB 的 Chrome）；沙箱在 assistant 第一次对话时才创建。
-`--wait` 等到 `opensandbox-server` 和 `codex` 健康后返回，起不来时看 `docker compose logs codex`。
+`--build` 同时构建三个 harness 的 `low`、`medium`、`high` 九个沙箱镜像，只出镜像、不起容器，共约 7 GB 磁盘（同一 harness 的
+三档共用底层，每个 `high` 多 1.4 GB 的 Chrome）；沙箱在 assistant 第一次对话时才创建。`--wait` 等到 `opensandbox-server` 和
+`codex` 健康后返回，起不来时看 `docker compose logs codex`。
 
 ## 4. 配置 assistant
 
@@ -107,7 +106,7 @@ docker logs $S                                                          # bridge
 ## 更新与备份
 
 ```bash
-git pull && docker compose --profile sandbox build && docker compose up -d --build --wait
+git pull && docker compose up -d --build --wait
 
 # 改了 bridge 而镜像标签没变时，删掉旧沙箱，下次运行重建（工作区会清空）
 docker ps -a --format '{{.Names}}' | grep -E '^sandbox-' | xargs -r docker rm -f
@@ -115,7 +114,7 @@ docker ps -a --format '{{.Names}}' | grep -E '^sandbox-' | xargs -r docker rm -f
 # 删掉旧镜像：重建后失去标签的，以及 docker-compose.yml 已不再用的旧标签
 docker image prune -f
 docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^opensandbox-(codex|claude|deepagents):' \
-  | grep -vxF "$(docker compose --profile sandbox config --images)" | xargs -r docker rmi
+  | grep -vxF "$(docker compose config --images)" | xargs -r docker rmi
 
 pg_dump 'postgresql://<用户>:<密码>@<主机>:5432/<库>' --schema=codex > codex.sql
 sudo tar czf codex-files.tgz /srv/codex/assistants/*/files

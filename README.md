@@ -29,7 +29,6 @@ Codex、Claude Code 和 Deep Agents Code 经 [ACP](https://agentclientprotocol.c
 
 ```bash
 cp .env.example .env    # 按下表填好
-docker compose --profile sandbox build
 docker compose up -d --build --wait
 uv sync
 npm ci
@@ -89,8 +88,9 @@ curl -s http://127.0.0.1:2027/assistants -H 'x-api-key: <API_KEY>' -H 'Content-T
 ## 沙箱
 
 - **创建**：沙箱在 assistant 第一次对话（运行）时才创建；建 assistant、改 context、上传配置都不会创建。
-- **镜像**：每个 harness 三档，由 `sandbox.image` 选。`docker compose --profile sandbox build` 用 `bridge/Dockerfile` 构建，只出
-  镜像、不起容器；标签是 `<agent 版本>-<档位>`，如 `opensandbox-codex:2.12.1-medium`，版本和适配器的 `VERSION` 一致。
+- **镜像**：每个 harness 三档，由 `sandbox.image` 选。`docker compose up --build` 用 `bridge/Dockerfile` 构建，这几个服务的
+  `scale` 是 0，只出镜像、不起容器；标签是 `<agent 版本>-<档位>`，如 `opensandbox-codex:2.12.1-medium`，版本和适配器的 `VERSION`
+  一致。
 
   | 档位 | 内容 |
   |---|---|
