@@ -167,11 +167,13 @@ curl -s http://127.0.0.1:2027/assistants/<assistant_id>/files -H 'x-api-key: <AP
 
 ### 三家的差异
 
-rulesync 用 `--global` 为每家生成用户级配置。下表是本仓库锁定的 rulesync 43.18.1 的实测结果，路径都在 HOME 下：
+rulesync 用 `--global` 为当前 harness 生成用户级配置，对该 assistant 的所有线程生效。源文件默认三家都可用：frontmatter 不写
+`targets` 就是全部 harness，只有写了某家才限定；配置跟着 assistant 走，换 `graph_id` 后按新 harness 重新生成。下表是本仓库锁定
+的 rulesync 43.18.1 的实测结果，路径都在 HOME 下：
 
 | 源 | claude | codex | deepagents |
 |---|---|---|---|
-| 规则 | 根规则写进 `.claude/CLAUDE.md`，其余进 `.claude/rules/` | 只取根规则，写进 `.codex/AGENTS.md` | 只取根规则，写进 `.deepagents/agent/AGENTS.md`，作为记忆放进系统提示 |
+| 规则 | 根规则写进 `.claude/CLAUDE.md`，其余进 `.claude/rules/`，按 `globs` 生效 | 全部合并写进 `.codex/AGENTS.md` | 全部合并写进 `.deepagents/agent/AGENTS.md`，作为记忆放进系统提示 |
 | `mcp.jsonc` | `.claude.json` | `.codex/config.toml` | `.deepagents/.mcp.json` |
 | skill | `.claude/skills/` | `.agents/skills/` | `.deepagents/agent/skills/` |
 | 子 agent | `.claude/agents/*.md` | `.codex/agents/*.toml`，codex 默认开着 `multi_agent` | `.deepagents/agent/agents/<名字>/AGENTS.md` |
@@ -179,7 +181,7 @@ rulesync 用 `--global` 为每家生成用户级配置。下表是本仓库锁�
 | `hooks.jsonc` | `.claude/settings.json` | `.codex/hooks.json`，不支持 `notification`，跳过 | `.deepagents/hooks.json` |
 | `permissions.jsonc` | `.claude/settings.json` 的 allow、ask、deny | 只收 `bash` 的前缀规则（`.codex/rules/rulesync.rules`），路径规则丢弃；`codexcli` 段写进 `config.toml` | 不生成 |
 
-- 规则要写 `root: true`，否则 codex 和 deepagents 读不到；多条根规则合并成一个文件。
+- 三家都用不了的只有表里写着「不支持」「不生成」的部分：deepagents 没有命令和权限文件，codex 没有 `notification` hook。
 - `permission` 决定整体模式，`permissions.jsonc` 在它之下细化。`hooks.jsonc` 的命令在线程的工作区里执行，用内联命令或绝对路径。
 
 rulesync 之后，适配器补上它覆盖不到的部分：
