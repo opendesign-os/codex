@@ -29,6 +29,7 @@ Codex、Claude Code 和 Deep Agents Code 经 [ACP](https://agentclientprotocol.c
 
 ```bash
 cp .env.example .env    # 按下表填好
+docker compose --profile sandbox build
 docker compose up -d --build --wait
 uv sync
 npm ci
@@ -56,7 +57,7 @@ context 是服务配置和所有密钥，按 `src/agent/config/context.py` 校�
 | `gateway` | `url`、`key`、`protocol`。`url` 按 OpenAI 的写法到 `/v1`，走 Anthropic 格式时自动去掉 `/v1`，所以同时支持两种格式的网关（如 LiteLLM）三家可以共用一份。codex 只用 `openai`（Responses API），claude 只用 `anthropic`（Messages API），deepagents 都行，默认 `openai`。端口只能是 443 或 80；网关在本机时主机写 `host.docker.internal` |
 | `model` | `name`、`effort`。codex 不设 `name` 时从网关的 `GET /models` 选；claude 设了 `name` 时 opus、sonnet、haiku 三档和子 agent 都用它；deepagents 必须设 `name`，不支持 `effort` |
 | `permission` | `auto`（默认）、`edit`、`ask`、`plan`，见下表 |
-| `sandbox` | `cpu`、`memory`，默认 `2`、`4Gi`；`egress` 出网白名单，空表示不限；`ttl` 最后一次运行后保留多久，默认 30 分钟，写 ISO 8601 时长（如 `PT2H`）或秒数，至少 1 分钟，`null` 为常驻；`env` 普通环境变量；`secrets`、`git` 见「凭据」 |
+| `sandbox` | `image` 镜像档位，`low`、`medium`（默认）或 `high`，见「沙箱」；`cpu`、`memory`，默认 `2`、`4Gi`；`egress` 出网白名单，空表示不限；`ttl` 最后一次运行后保留多久，默认 30 分钟，写 ISO 8601 时长（如 `PT2H`）或秒数，至少 1 分钟，`null` 为常驻；`env` 普通环境变量；`secrets`、`git` 见「凭据」 |
 | `tools` | 客户端工具 `{"name", "description", "parameters"}`，由人答复结果 |
 | `output` | 最终回答的 JSON Schema，作为指令附在用户消息后，服务不校验 |
 | `extensions` | 按图名分开的原生配置，最后合并进 codex 的 `~/.codex/config.toml`、claude 的 `~/.claude/settings.json`、deepagents 的 `~/.deepagents/config.toml` |
@@ -87,12 +88,23 @@ curl -s http://127.0.0.1:2027/assistants -H 'x-api-key: <API_KEY>' -H 'Content-T
 
 ## 沙箱
 
-- **镜像**：`docker-compose.yml` 用 `bridge/Dockerfile` 构建 `opensandbox-codex:2.12.1`、`opensandbox-claude:0.114.0`、
-  `opensandbox-deepagents:0.2.16`，标签是 agent 的版本，和适配器的 `VERSION` 一致。镜像带 Python 3.12、Node.js 26、corepack、
-  uv、git、curl、socat、`crontab` 和 `codex`、`claude`、`dcode` 命令行；bridge 在最后一层，改了重建很快。
+- **创建**：沙箱在 assistant 第一次对话（运行）时才创建；建 assistant、改 context、上传配置都不会创建。
+- **镜像**：每个 harness 三档，由 `sandbox.image` 选。`docker compose --profile sandbox build` 用 `bridge/Dockerfile` 构建，只出
+  镜像、不起容器；标签是 `<agent 版本>-<档位>`，如 `opensandbox-codex:2.12.1-medium`，版本和适配器的 `VERSION` 一致。
+
+  | 档位 | 内容 |
+  |---|---|
+  | `low` | 简单环境：Python 3.12、Node.js 26、corepack、uv、git、curl、socat，以及该 harness 的 `codex`、`claude` 或 `dcode` 命令行 |
+  | `medium`（默认） | `low` 加 `crontab`，见「定时任务」 |
+  | `high` | `medium` 加 Google Chrome 稳定版、浏览器依赖和 `certutil`，能用 Playwright，约大 1.4 GB |
+
+  - `high`：OpenSandbox 启动时用 `certutil` 把出网代理的 CA 装进 `~/.pki/nssdb`，Chrome 才信任 HTTPS；镜像里的 `node` 默认带
+    `PLAYWRIGHT_MCP_HEADLESS=true`、`PLAYWRIGHT_MCP_SANDBOX=false`，插件或 `mcp.jsonc` 里的 Playwright MCP 无头、以 root 运行。
+    codex 和 deepagents 启动 MCP 时会清掉环境变量，所以这两项放在 `node` 的包装里。Google Chrome 只有 amd64 版。
+  - 镜像先装 harness 再按档往上叠，三档共用 harness 层；bridge 在最后一层，改了重建很快。
 - **资源**：默认 2 核、4 GiB。实测一个线程一轮简单对话的内存峰值：codex 约 220 MiB，claude 约 350 MiB，deepagents 约 290 MiB，
-  其中 bridge 和 OpenSandbox 的 execd 共约 75 MiB。每多一个同时在用的线程多一个 agent 进程；MCP 服务器、插件安装和 agent 跑的
-  构建、测试另算，所以不建议低于 1 GiB。
+  其中 bridge 和 OpenSandbox 的 execd 共约 75 MiB；`high` 档用 Playwright MCP 打开网页后，峰值 0.7 到 0.9 GiB。每多一个同时在用
+  的线程多一个 agent 进程；MCP 服务器、插件安装和 agent 跑的构建、测试另算，所以不建议低于 1 GiB。
 - **网络**：默认不限出网。`sandbox.egress` 列了主机时，只放行这些主机以及网关、`secrets` 的 `hosts` 和 `git` 的主机。
 - **存活**：最后一次运行后保留 `sandbox.ttl`，运行中自动续期，到期停止，下次运行再建；`null` 时常驻，不用了要在 OpenSandbox 里
   手动删。改 `ttl` 的时长不换沙箱。
@@ -100,9 +112,9 @@ curl -s http://127.0.0.1:2027/assistants -H 'x-api-key: <API_KEY>' -H 'Content-T
   沙箱。工作区和会话随沙箱删除，之后线程开新会话，第一轮带上之前的对话。
 - **agent 进程**：每个线程一个，两次运行之间保留，闲置 15 分钟且没有等待答复的请求时回收；命令行、配置版本或服务提供的 MCP
   服务器变了，下次运行重启，会话接着用。
-- **定时任务**：`crontab` 由 busybox 的 crond 执行，bridge 启动时拉起它。任务继承沙箱的环境变量（密钥同样是占位符），HOME 是
-  `/data/home`；每次执行记在沙箱日志里，输出不会发出去，要自己重定向到文件。任务只在沙箱活着时跑：闲置超过 `ttl` 沙箱就停，
-  被替换时任务表也会丢，要长期跑就把 `ttl` 设成 `null`。要按计划让 agent 干活，用服务的定时运行（`POST
+- **定时任务**：`medium`、`high` 档有 `crontab`，由 busybox 的 crond 执行，bridge 启动时拉起它。任务继承沙箱的环境变量（密钥
+  同样是占位符），HOME 是 `/data/home`；每次执行记在沙箱日志里，输出不会发出去，要自己重定向到文件。任务只在沙箱活着时跑：闲置
+  超过 `ttl` 沙箱就停，被替换时任务表也会丢，要长期跑就把 `ttl` 设成 `null`。要按计划让 agent 干活，用服务的定时运行（`POST
   /threads/{thread_id}/runs/crons`），沙箱停了也会重建。
 
 ### 凭据
@@ -233,7 +245,7 @@ Claude Code 或 Codex 格式的插件不经 rulesync 转换，登记后由各家
   的服务器时会清掉 `SSL_CERT_FILE` 等变量。
 - 设了 `sandbox.egress` 时，市场仓库的主机和 npm、PyPI 等下载源都要列进去。
 - 市场仓库要小，codex 克隆完整历史。
-- 沙箱里没有浏览器，不能做交互式登录（如 OAuth 回调）。
+- 要用浏览器的插件（如 playwright）把 `sandbox.image` 设成 `high`。沙箱里不能做交互式登录（如 OAuth 回调）。
 
 ## 输入与输出
 
@@ -277,5 +289,3 @@ Claude Code 或 Codex 格式的插件不经 rulesync 转换，登记后由各家
   网关上丢掉它（LiteLLM 的 `drop_params` 或模型上的 `additional_drop_params: ["user"]`）。
 - codex 用它模型表里没有的模型时，每轮开头多一条 `Model metadata ... not found` 提示。
 - 工具结果的文字由 agent 生成：codex 给原始输出，deepagents 和 claude 会加 Markdown。
-- rulesync 的 MCP 服务器启动时往 stdout 打一行提示，服务日志里每次调用会多一条 `Failed to parse JSONRPC message from server`，
-  可以忽略。

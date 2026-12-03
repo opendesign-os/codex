@@ -44,7 +44,7 @@ async def acquire(scope: str, adapter: Adapter, assistant: Assistant) -> Lease:
     labels = {"agentos.project": PROJECT, "agentos.scope": scope}
     ttl = assistant.sandbox.ttl
     fingerprint = _fingerprint(adapter, assistant)
-    found = await _prune(labels, adapter.image, fingerprint)
+    found = await _prune(labels, _image(adapter, assistant), fingerprint)
     if found is None:
         nonce = secrets.token_hex(16)
         token = _sign(f"bridge:{scope}:{nonce}")
@@ -127,7 +127,7 @@ async def _create(adapter: Adapter, assistant: Assistant, metadata: dict[str, st
         readOnly=True,
     )
     sandbox = await Sandbox.create(
-        adapter.image,
+        _image(adapter, assistant),
         timeout=assistant.sandbox.ttl,
         ready_timeout=timedelta(minutes=2),
         health_check=bridge.ready,
@@ -163,13 +163,17 @@ def _network(assistant: Assistant) -> NetworkPolicy:
     return NetworkPolicy(defaultAction="deny", egress=[NetworkRule(action="allow", target=host) for host in allowed])
 
 
+def _image(adapter: Adapter, assistant: Assistant) -> str:
+    return f"{adapter.image}-{assistant.sandbox.image}"
+
+
 def _fingerprint(adapter: Adapter, assistant: Assistant) -> str:
     sandbox = assistant.sandbox
     shape = {
-        "image": adapter.image,
+        "image": _image(adapter, assistant),
         "gateway": [str(assistant.gateway.url), adapter.protocol(assistant), assistant.gateway.key.get_secret_value()],
         "sandbox": {
-            **sandbox.model_dump(exclude={"secrets", "git", "egress", "ttl"}),
+            **sandbox.model_dump(exclude={"image", "secrets", "git", "egress", "ttl"}),
             "resident": sandbox.ttl is None,
             "network": _network(assistant).model_dump(by_alias=True, exclude_none=True),
             "secrets": {

@@ -36,6 +36,12 @@ class Protocol(StrEnum):
     ANTHROPIC = "anthropic"
 
 
+class Image(StrEnum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
 class Gateway(_Strict):
     url: HttpUrl
     key: SecretStr
@@ -79,6 +85,7 @@ class Sandbox(_Strict):
         frozen=True, extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True, coerce_numbers_to_str=True
     )
 
+    image: Image = Image.MEDIUM
     cpu: Annotated[str, AfterValidator(_cpu)] = "2"
     memory: Annotated[str, AfterValidator(_memory)] = "4Gi"
     egress: list[str] = Field(default_factory=list[str])

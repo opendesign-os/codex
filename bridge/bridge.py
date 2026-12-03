@@ -497,12 +497,12 @@ async def main() -> None:
     parser.add_argument("--digest", required=True, help="SHA-256 of the bearer token, in hex")
     parser.add_argument("--idle", type=float, default=900, help="Seconds an unused agent lives")
     args = parser.parse_args()
-    cron = await asyncio.create_subprocess_exec("crond", "-f", "-L", "/dev/stderr")
-    try:
+    async with contextlib.AsyncExitStack() as stack:
+        if shutil.which("crond"):
+            cron = await asyncio.create_subprocess_exec("crond", "-f", "-L", "/dev/stderr")
+            stack.callback(cron.terminate)
         async with serve(handle, "0.0.0.0", args.port, process_request=guard(args.digest), max_size=None):
             await reap(args.idle)
-    finally:
-        cron.terminate()
 
 
 if __name__ == "__main__":

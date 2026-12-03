@@ -1,4 +1,5 @@
 import json
+import logging
 import shutil
 import subprocess
 from collections.abc import AsyncGenerator, Iterable, Sequence
@@ -14,6 +15,11 @@ from agent.files.tree import Invalid
 
 FEATURES: Final = ("rules", "mcp", "subagents", "skills", "commands", "hooks", "permissions")
 MODULES: Final = Path(__file__).resolve().parents[3] / "node_modules"
+BANNER: Final = "Rulesync MCP server started via stdio"
+
+logging.getLogger("mcp.client.stdio").addFilter(
+    lambda record: not record.exc_info or BANNER not in str(record.exc_info[1])
+)
 
 
 def generate(targets: Iterable[str], roots: Sequence[Path], output: Path) -> None:
