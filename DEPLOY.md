@@ -106,7 +106,7 @@ docker logs $S                                                          # bridge
 ## 更新与备份
 
 ```bash
-git pull && docker compose up -d --build --wait
+git pull && docker compose up -d --build --wait --remove-orphans
 
 # 改了 bridge 而镜像标签没变时，删掉旧沙箱，下次运行重建（工作区会清空）
 docker ps -a --format '{{.Names}}' | grep -E '^sandbox-' | xargs -r docker rm -f
