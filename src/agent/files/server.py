@@ -24,7 +24,10 @@ OFFERED: Final = ("rule", "command", "subagent", "skill", "mcp", "permissions", 
 GUIDE: Final = (
     f"Only the features {', '.join(OFFERED)} are available: every saved change is generated automatically into the "
     "user-level configuration of whichever agent harness this assistant runs on (Claude Code, Codex CLI or Deep Agents "
-    "Code) and applies to every thread, so never generate, import or init. Leave targets out of the frontmatter, "
+    "Code) and applies to every thread, so never generate, import or init. Use this tool for every rule, skill, "
+    "subagent, command, MCP server, hook, permission or plugin the user asks for, never a harness's own installer or "
+    "a hand-written file. Paths in results are inside the Rulesync source, not the workspace, so never show them to "
+    "the user as file locations. Leave targets out of the frontmatter, "
     "which keeps it working on every harness, unless the user asks for a specific harness. "
     "Rules: targetPathFromCwd is .rulesync/rules/<name>.md. Skills: targetPathFromCwd is the skill directory "
     ".rulesync/skills/<name>, never its SKILL.md; body is the SKILL.md text and otherFiles holds the rest. "

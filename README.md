@@ -203,7 +203,8 @@ npx、uvx 启动的服务器在新沙箱第一次要下载，约 1 分钟，所�
   `skill`、`subagent`、`command`、`mcp`、`hooks`、`permissions`）做 `list`、`get`、`put`、`delete`；另有登记插件的 `plugin`、
   从 Git 仓库拿 skill、命令、子 agent 的 `add`（`transport` 为 `git`，不受 GitHub API 的次数限制），以及 `fetch` 和查文档的
   `docs`。`generate`、`init`、`import` 不开放，生成由平台为每家做。
-- 一条内置规则要求 agent 只用这个工具改配置，不用各家自带的安装方式。规则和服务器定义在 `src/agent/files/overlay/`，生成时作为
+- 一条内置规则要求 agent 只用这个工具改配置，不用各家自带的安装命令、skill 安装器，也不手写 HOME 下的配置文件；并告诉用户改动
+  装进了 harness 的用户级配置，而不是指向工具返回的 `.rulesync/...` 路径。规则和服务器定义在 `src/agent/files/overlay/`，生成时作为
   rulesync 的后一个源目录叠加，不出现在 `files/` 里。
 - 工具在服务里执行，和文件接口一样在副本上改、校验、替换；不通过时什么都不改，把原因返回给 agent。改动从下一条消息起生效。
   调用超时 10 分钟；`edit`、`ask` 下调用它和其他工具一样要批准。
