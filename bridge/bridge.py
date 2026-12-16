@@ -358,16 +358,14 @@ def parent(pid: int) -> int:
         return 0
 
 
-def sync() -> str:
+def sync(version: str) -> None:
     with syncing:
-        pointer = SOURCE / "current"
-        if not pointer.is_file():
-            return ""
-        version = pointer.read_text().strip()
         state = cast(Message, json.loads(STATE.read_text())) if STATE.is_file() else {}
         if state.get("version") == version:
-            return version
+            return
         origin = SOURCE / version
+        if not origin.is_dir():
+            raise FileNotFoundError(f"configuration {version} is gone")
         setup = cast(Message, json.loads((origin / SETUP).read_text()))
         installed = cast(dict[str, list[str]], state.get("uninstall", {}))
         wanted = cast(dict[str, list[str]], setup["uninstall"])
@@ -378,12 +376,13 @@ def sync() -> str:
             (HOME / stale).unlink(missing_ok=True)
         for name in files:
             target = HOME / name
+            staged = target.with_name(f".{target.name}.sync")
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(origin / name, target)
+            shutil.copy(origin / name, staged)
+            staged.replace(target)
         for command in cast(list[list[str]], setup["install"]):
             execute(command)
         STATE.write_text(json.dumps({"version": version, "files": files, "uninstall": wanted}))
-        return version
 
 
 def execute(command: list[str]) -> None:
@@ -405,14 +404,16 @@ def execute(command: list[str]) -> None:
 async def acquire(thread: str, spec: Message) -> Agent:
     for server, path in cast(dict[str, str], spec["servers"]).items():
         await listen(server, path)
+    launch = {key: value for key, value in spec.items() if key != "version"}
+    version = cast(str, spec["version"])
     async with locks[thread]:
-        version = await asyncio.to_thread(sync)
+        await asyncio.to_thread(sync, version)
         agent = agents.get(thread)
-        if agent is not None and agent.alive and agent.spec == spec and (agent.version == version or agent.busy):
+        if agent is not None and agent.alive and agent.spec == launch and (agent.version == version or agent.busy):
             return agent
         if agent is not None:
             await agent.stop()
-        agents[thread] = agent = await Agent.start(thread, spec, version)
+        agents[thread] = agent = await Agent.start(thread, launch, version)
         return agent
 
 
@@ -446,6 +447,9 @@ def parse(header: str) -> Message | None:
     if spec is None:
         return None
     command, env, cwd, servers = spec.get("command"), spec.get("env"), spec.get("cwd"), spec.get("servers")
+    version = spec.get("version")
+    if not isinstance(version, str) or not NAME.fullmatch(version):
+        return None
     if (
         not isinstance(command, list)
         or not command
@@ -473,7 +477,7 @@ def guard(digest: str) -> Callable[[ServerConnection, Request], Response | None]
             return connection.respond(HTTPStatus.NOT_FOUND, "Connect to /threads/<thread_id>\n")
         if parse(request.headers.get("X-Agent", "")) is None:
             return connection.respond(
-                HTTPStatus.BAD_REQUEST, "X-Agent needs command, env, an absolute cwd and servers\n"
+                HTTPStatus.BAD_REQUEST, "X-Agent needs command, env, an absolute cwd, servers and version\n"
             )
         return None
 

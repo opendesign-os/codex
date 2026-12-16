@@ -1,9 +1,12 @@
 import hashlib
 import json
+import os
 import secrets
 import shutil
 import tempfile
+import time
 from collections.abc import Collection, Sequence
+from datetime import timedelta
 from functools import cache
 from pathlib import Path, PurePosixPath
 
@@ -12,12 +15,13 @@ from pydantic import ValidationError
 from agent.adapters import ADAPTERS, Adapter
 from agent.config import REFERENCE, Assistant, Plugins
 from agent.files import rulesync
-from agent.files.tree import Invalid, fingerprint, root, source
+from agent.files.tree import Invalid, fingerprint, lock, root, source
 
 OVERLAY = Path(__file__).with_name("overlay")
 PACKAGE = Path(__file__).resolve().parents[1]
 PLUGINS = "plugins.json"
 SETUP = ".agent/setup.json"
+RETENTION = timedelta(hours=1)
 
 
 def plugins(tree: Path) -> Plugins:
@@ -38,23 +42,22 @@ def check(tree: Path, names: Collection[str]) -> None:
 
 def render(adapter: Adapter, assistant: Assistant, scope: str, servers: dict[str, list[str]]) -> str:
     tree = source(scope)
-    tree.mkdir(parents=True, exist_ok=True)
     target = root(scope) / adapter.name
-    with tempfile.TemporaryDirectory() as scratch:
+    with lock(scope, "source"), tempfile.TemporaryDirectory() as scratch:
+        tree.mkdir(exist_ok=True)
         roots = [tree, _overlay(Path(scratch), servers)]
         digest = _digest(adapter, assistant, roots)
         version = target / digest
-        if not version.is_dir():
+        if version.is_dir():
+            os.utime(version)
+        else:
             staging = target / f".{digest}.{secrets.token_hex(4)}"
             try:
                 _generate(adapter, assistant, roots, staging)
                 staging.rename(version)
-            except OSError:
-                if not version.is_dir():
-                    raise
             finally:
                 shutil.rmtree(staging, ignore_errors=True)
-    _point(target, digest)
+        _prune(target, digest)
     return digest
 
 
@@ -119,16 +122,10 @@ def _skill(path: PurePosixPath) -> PurePosixPath | None:
             return None
 
 
-def _point(target: Path, digest: str) -> None:
-    pointer = target / "current"
-    previous = pointer.read_text(encoding="utf-8").strip() if pointer.exists() else None
-    if previous == digest:
-        return
-    staged = target / f".current.{secrets.token_hex(4)}"
-    staged.write_text(digest, encoding="utf-8")
-    staged.replace(pointer)
+def _prune(target: Path, digest: str) -> None:
+    expired = time.time() - RETENTION.total_seconds()
     for path in target.iterdir():
-        if path.is_dir() and not path.name.startswith(".") and path.name not in (digest, previous):
+        if path.name != digest and path.is_dir() and path.stat().st_mtime < expired:
             shutil.rmtree(path, ignore_errors=True)
 
 

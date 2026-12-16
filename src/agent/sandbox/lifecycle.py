@@ -59,12 +59,15 @@ async def acquire(scope: str, adapter: Adapter, assistant: Assistant) -> Lease:
 
 
 @asynccontextmanager
-async def connect(lease: Lease, thread: str, launch: Launch, servers: Collection[str]) -> AsyncGenerator[Socket]:
+async def connect(
+    lease: Lease, thread: str, launch: Launch, servers: Collection[str], version: str
+) -> AsyncGenerator[Socket]:
     spec = {
         "command": launch.command,
         "env": launch.env,
         "cwd": workspace.path(thread),
         "servers": {server: bridge.address(server) for server in servers},
+        "version": version,
     }
     try:
         async with _keepalive(lease), bridge.connect(lease.sandbox, lease.token, thread, spec) as socket:
@@ -183,7 +186,7 @@ def _fingerprint(adapter: Adapter, assistant: Assistant) -> str:
             "git": vault.logins(assistant),
         },
         "mount": env.host,
-        "bridge": [bridge.PORT, bridge.HOME],
+        "bridge": [bridge.PROTOCOL, bridge.PORT, bridge.HOME],
     }
     return _sign(json.dumps(shape, sort_keys=True))[:32]
 

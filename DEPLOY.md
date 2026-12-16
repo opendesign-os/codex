@@ -108,7 +108,7 @@ docker logs $S                                                          # bridge
 ```bash
 git pull && docker compose up -d --build --wait --remove-orphans
 
-# 改了 bridge 而镜像标签没变时，删掉旧沙箱，下次运行重建（工作区会清空）
+# 只改了沙箱镜像而标签和 bridge 协议都没变时，删掉旧沙箱，下次运行重建（工作区会清空）
 docker ps -a --format '{{.Names}}' | grep -E '^sandbox-' | xargs -r docker rm -f
 
 # 删掉旧镜像：重建后失去标签的，以及 docker-compose.yml 已不再用的旧标签

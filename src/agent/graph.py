@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from typing import Annotated, Any, Final, NotRequired, TypedDict, cast
 
 import acp
@@ -29,6 +30,12 @@ CAPABILITIES: Final = ClientCapabilities(
 INFO: Final = Implementation(name="agent", version="0.1.0")
 SESSIONS: Final = ("sessions",)
 
+logger = logging.getLogger(__name__)
+
+
+class Unavailable(RuntimeError):
+    pass
+
 
 class Input(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages]
@@ -56,7 +63,7 @@ async def run(adapter: Adapter, state: State, runtime: Runtime[Assistant]) -> di
     transcript = Transcript(prompt)
     client = Client(transcript, turn["answers"], assistant.tools, {files.SERVER: files.Server(scope, assistant)})
     relays = {name: sandbox.relay(name) for name in client.servers}
-    await asyncio.to_thread(files.render, adapter, assistant, scope, relays)
+    version = await asyncio.to_thread(files.render, adapter, assistant, scope, relays)
     lease = await sandbox.acquire(scope, adapter, assistant)
     copied = workspace != cwd
     if copied:
@@ -64,7 +71,7 @@ async def run(adapter: Adapter, state: State, runtime: Runtime[Assistant]) -> di
     if source is not None and await _diverged(runtime.store, source, state.get("head")):
         source = None
     async with (
-        sandbox.connect(lease, thread, adapter.launch(assistant), relays) as socket,
+        sandbox.connect(lease, thread, adapter.launch(assistant), relays, version) as socket,
         acp.connect_to_agent(cast(acp.Client, client), socket, use_unstable_protocol=True) as connection,
     ):
         try:
@@ -83,7 +90,9 @@ async def run(adapter: Adapter, state: State, runtime: Runtime[Assistant]) -> di
             except acp.RequestError as error:
                 outcome = error
         except ConnectionError as error:
-            raise ConnectionError(socket.reason or str(error)) from error
+            reason = socket.reason or str(error)
+            logger.warning("The agent of thread %s stopped: %s", thread, reason)
+            raise Unavailable(f"{reason.partition(':')[0]}; retry the run") from error
 
     update: dict[str, Any] = {"session": current.id, "workspace": cwd}
     if isinstance(outcome, dict):

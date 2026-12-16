@@ -21,6 +21,12 @@ def source(scope: str) -> Path:
     return root(scope) / "files"
 
 
+def lock(scope: str, purpose: str) -> FileLock:
+    base = root(scope)
+    base.mkdir(parents=True, exist_ok=True)
+    return FileLock(base / f".{purpose}.lock")
+
+
 def fingerprint(tree: Path) -> str:
     hasher = hashlib.sha256()
     for path in sorted(path for path in tree.rglob("*") if path.is_file()):
@@ -30,18 +36,19 @@ def fingerprint(tree: Path) -> str:
 
 def change[T](scope: str, edit: Callable[[Path], T], check: Callable[[Path], None]) -> T:
     tree = source(scope)
-    tree.mkdir(parents=True, exist_ok=True)
-    with FileLock(tree.parent / ".lock"):
+    with lock(scope, "change"):
+        tree.mkdir(exist_ok=True)
         work = Path(tempfile.mkdtemp(prefix=".", dir=tree.parent))
         staging = work / ".rulesync"
-        shutil.copytree(tree, staging)
         try:
+            shutil.copytree(tree, staging)
             before = fingerprint(staging)
             result = edit(staging.resolve())
             if fingerprint(staging) != before:
                 check(staging)
-                tree.rename(work / "retired")
-                staging.rename(tree)
+                with lock(scope, "source"):
+                    tree.rename(work / "retired")
+                    staging.rename(tree)
         finally:
             shutil.rmtree(work, ignore_errors=True)
     return result

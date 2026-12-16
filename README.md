@@ -108,10 +108,11 @@ curl -s http://127.0.0.1:2027/assistants -H 'x-api-key: <API_KEY>' -H 'Content-T
 - **网络**：默认不限出网。`sandbox.egress` 列了主机时，只放行这些主机以及网关、`secrets` 的 `hosts` 和 `git` 的主机。
 - **存活**：最后一次运行后保留 `sandbox.ttl`，运行中自动续期，到期停止，下次运行再建；`null` 时常驻，不用了要在 OpenSandbox 里
   手动删。改 `ttl` 的时长不换沙箱。
-- **替换**：`graph_id`、`gateway`、`sandbox`（`ttl` 的时长除外，常驻与否算）、`SANDBOX_MOUNT_PATH` 或镜像变了，下次运行换新
-  沙箱。工作区和会话随沙箱删除，之后线程开新会话，第一轮带上之前的对话。
+- **替换**：`graph_id`、`gateway`、`sandbox`（`ttl` 的时长除外，常驻与否算）、`SANDBOX_MOUNT_PATH`、镜像或 bridge 协议变了，
+  下次运行换新沙箱。服务和 bridge 之间的约定一改，就把 `src/agent/sandbox/bridge.py` 的 `PROTOCOL` 加一。工作区和会话随沙箱删除，之后线程开新会话，第一轮带上之前的对话。
 - **agent 进程**：每个线程一个，两次运行之间保留，闲置 15 分钟且没有等待答复的请求时回收；命令行、配置版本或服务提供的 MCP
-  服务器变了，下次运行重启，会话接着用。
+  服务器变了，下次运行重启，会话接着用。没能启动或中途退出时，运行以 `Unavailable` 错误结束，消息说明是哪一种并提示重试，完整
+  原因记在服务日志里（`The agent of thread <线程> stopped: ...`）。
 - **定时任务**：`medium`、`high` 档有 `crontab`，由 busybox 的 crond 执行，bridge 启动时拉起它。任务继承沙箱的环境变量（密钥
   同样是占位符），HOME 是 `/data/home`；每次执行记在沙箱日志里，输出不会发出去，要自己重定向到文件。任务只在沙箱活着时跑：闲置
   超过 `ttl` 沙箱就停，被替换时任务表也会丢，要长期跑就把 `ttl` 设成 `null`。要按计划让 agent 干活，用服务的定时运行（`POST
@@ -141,14 +142,16 @@ curl -s http://127.0.0.1:2027/assistants -H 'x-api-key: <API_KEY>' -H 'Content-T
 <SANDBOX_MOUNT_PATH>/assistants/<assistant_id>/
 ├─ files/         源：rules/、subagents/、commands/ 下的 Markdown，skills/<skill>/（根下要有 SKILL.md），
 │                 mcp.jsonc、hooks.jsonc、permissions.jsonc，登记插件的 plugins.json
-├─ codex/         生成的配置，每个版本一个目录，current 指向当前版本
+├─ codex/         生成的配置，每个版本一个目录，最后一次用到后保留 1 小时
 ├─ claude/
 └─ deepagents/
 ```
 
 - 每次运行前按 `files/`、context 和生成代码算版本，没变就跳过；变了就用 rulesync 为当前 harness 生成一份 HOME 结构的配置，再由
-  适配器补全。沙箱把它只读挂到 `/etc/agent/home`，bridge 换版本时复制进 HOME，改动在每个线程的下一次运行生效。备份只需要 `files/`
-  和数据库。
+  适配器补全。沙箱把它只读挂到 `/etc/agent/home`；每次运行把自己算出的版本交给 bridge，bridge 把这个版本复制进 HOME（逐个文件
+  原子替换），改动在每个线程的下一次运行生效。备份只需要 `files/` 和数据库。
+- 运行中改配置不影响这次运行的启动：版本在运行开始时就定了，生成时读源目录和替换源目录互斥。同一沙箱的线程共用一个 HOME，后
+  启动的运行会把 HOME 换成它的版本，所以还在跑的运行之后再读的文件（比如 skill 的附件）可能已是新版本。
 - 改动都在副本上做，用 rulesync 为三家各生成一次做校验，通过才替换，不通过返回 400 和原因。同一个 assistant 的改动排队执行，
   不会互相覆盖。
 - `mcp.jsonc` 里的密钥只写 `${变量名}`，也可以写 `${变量名:-默认值}` 或拼在其他文字里；变量要在 `sandbox.secrets` 或
