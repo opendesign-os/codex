@@ -13,7 +13,8 @@ from websockets.exceptions import ConnectionClosed
 PROTOCOL: Final = 2
 PORT: Final = 8080
 SCRIPT: Final = "/opt/bridge/bridge.py"
-HOME: Final = "/etc/agent/home"
+SOURCE: Final = "/etc/agent/home"
+HOME: Final = "/data/home"
 RELAYS: Final = "/run/agent"
 
 

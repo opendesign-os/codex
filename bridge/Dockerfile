@@ -62,4 +62,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends libnss3-tools \
     && sed -i '1a export PLAYWRIGHT_MCP_HEADLESS="${PLAYWRIGHT_MCP_HEADLESS:-true}" PLAYWRIGHT_MCP_SANDBOX="${PLAYWRIGHT_MCP_SANDBOX:-false}"' /usr/local/bin/node
 
 FROM ${TIER} AS sandbox
+RUN mkdir -p /opt/bridge && cp -a /data/home /opt/bridge/home
 COPY bridge.py /opt/bridge/bridge.py

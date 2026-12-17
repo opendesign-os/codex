@@ -5,8 +5,8 @@ Codex、Claude Code 和 Deep Agents Code 经 [ACP](https://agentclientprotocol.c
 
 - 每个 assistant 一个 [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox) 沙箱，镜像按 `graph_id` 选；每个线程一个
   ACP 会话，工作区是 `/data/workspace/<thread>`。
-- 沙箱里的 bridge 为每个线程拉起一个 agent，服务经 WebSocket 连上去。会话、进行中的一轮和等待答复的请求都留在沙箱里，运行结束、
-  worker 重试或人工介入都不会打断它们。
+- 沙箱里的 bridge 为每个线程拉起一个 agent，服务经 WebSocket 连上去。进行中的一轮和等待答复的请求都留在沙箱里，运行结束、
+  worker 重试或人工介入都不会打断它们；会话存在共享磁盘上，沙箱重建后接着用。
 - 服务自己提供的 MCP 服务器（改配置的 `rulesync`、客户端工具 `tools`）写进生成的配置：agent 用 `socat` 连 bridge 的本地 socket，
   bridge 把请求作为 ACP 的 `mcp/message` 经同一条连接交给服务。三家走同一条路，不开新端口，沙箱里没有服务的凭据。
 
@@ -109,7 +109,11 @@ curl -s http://127.0.0.1:2027/assistants -H 'x-api-key: <API_KEY>' -H 'Content-T
 - **存活**：最后一次运行后保留 `sandbox.ttl`，运行中自动续期，到期停止，下次运行再建；`null` 时常驻，不用了要在 OpenSandbox 里
   手动删。改 `ttl` 的时长不换沙箱。
 - **替换**：`graph_id`、`gateway`、`sandbox`（`ttl` 的时长除外，常驻与否算）、`SANDBOX_MOUNT_PATH`、镜像或 bridge 协议变了，
-  下次运行换新沙箱。服务和 bridge 之间的约定一改，就把 `src/agent/sandbox/bridge.py` 的 `PROTOCOL` 加一。工作区和会话随沙箱删除，之后线程开新会话，第一轮带上之前的对话。
+  下次运行换新沙箱。服务和 bridge 之间的约定一改，就把 `src/agent/sandbox/bridge.py` 的 `PROTOCOL` 加一。工作区随沙箱删除。
+- **会话**：各家存会话的目录挂在共享磁盘上（见下面的目录结构），沙箱停了或换了，线程照样接着原会话；只把这些目录挂出来，HOME
+  的其余部分（生成的配置、插件、缓存）仍随沙箱。镜像构建时写进 HOME 的文件（如 deepagents 的 yolo 确认）被挂载盖住时，bridge
+  启动时从镜像里的副本补上。分叉、复制线程或会话续不上时才开新会话，第一轮带上之前的对话：从最近的往前取，每条最多 4000 字符，
+  合计不超过 10 万字符，更早的省略并注明条数。
 - **agent 进程**：每个线程一个，两次运行之间保留，闲置 15 分钟且没有等待答复的请求时回收；命令行、配置版本或服务提供的 MCP
   服务器变了，下次运行重启，会话接着用。没能启动或中途退出时，运行以 `Unavailable` 错误结束，消息说明是哪一种并提示重试，完整
   原因记在服务日志里（`The agent of thread <线程> stopped: ...`）。
@@ -144,12 +148,15 @@ curl -s http://127.0.0.1:2027/assistants -H 'x-api-key: <API_KEY>' -H 'Content-T
 │                 mcp.jsonc、hooks.jsonc、permissions.jsonc，登记插件的 plugins.json
 ├─ codex/         生成的配置，每个版本一个目录，最后一次用到后保留 1 小时
 ├─ claude/
-└─ deepagents/
+├─ deepagents/
+└─ sessions/      各家的会话目录，挂进沙箱的 HOME：codex 的 .codex/sessions、.codex/archived_sessions，claude 的
+                  .claude/projects，deepagents 的 .deepagents/.state、.deepagents/conversation_history
 ```
 
 - 每次运行前按 `files/`、context 和生成代码算版本，没变就跳过；变了就用 rulesync 为当前 harness 生成一份 HOME 结构的配置，再由
   适配器补全。沙箱把它只读挂到 `/etc/agent/home`；每次运行把自己算出的版本交给 bridge，bridge 把这个版本复制进 HOME（逐个文件
-  原子替换），改动在每个线程的下一次运行生效。备份只需要 `files/` 和数据库。
+  原子替换），改动在每个线程的下一次运行生效。备份 `files/`、`sessions/` 和数据库；`sessions/` 只在会话续得上时有用，丢了
+  线程会改为带上之前的对话开新会话。删线程不会删它的会话文件。
 - 运行中改配置不影响这次运行的启动：版本在运行开始时就定了，生成时读源目录和替换源目录互斥。同一沙箱的线程共用一个 HOME，后
   启动的运行会把 HOME 换成它的版本，所以还在跑的运行之后再读的文件（比如 skill 的附件）可能已是新版本。
 - 改动都在副本上做，用 rulesync 为三家各生成一次做校验，通过才替换，不通过返回 400 和原因。同一个 assistant 的改动排队执行，

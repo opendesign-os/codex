@@ -21,6 +21,7 @@ class Claude(Adapter):
     config = ".claude/settings.json"
     protocols = (Protocol.ANTHROPIC,)
     plugin = ("claude", "plugin")
+    sessions = (".claude/projects",)
     modes: ClassVar[dict[Permission, dict[str, str]]] = {
         Permission.AUTO: {"mode": "bypassPermissions"},
         Permission.EDIT: {"mode": "acceptEdits"},

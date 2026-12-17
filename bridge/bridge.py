@@ -42,6 +42,7 @@ type Message = dict[str, Any]
 
 LIMIT = 64 << 20
 SOURCE = Path("/etc/agent/home")
+SEED = Path("/opt/bridge/home")
 HOME = Path.home()
 STATE = HOME / ".agent-home.json"
 SETUP = ".agent/setup.json"
@@ -358,6 +359,14 @@ def parent(pid: int) -> int:
         return 0
 
 
+def seed() -> None:
+    for origin in SEED.rglob("*"):
+        target = HOME / origin.relative_to(SEED)
+        if origin.is_file() and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(origin, target)
+
+
 def sync(version: str) -> None:
     with syncing:
         state = cast(Message, json.loads(STATE.read_text())) if STATE.is_file() else {}
@@ -501,6 +510,7 @@ async def main() -> None:
     parser.add_argument("--digest", required=True, help="SHA-256 of the bearer token, in hex")
     parser.add_argument("--idle", type=float, default=900, help="Seconds an unused agent lives")
     args = parser.parse_args()
+    seed()
     async with contextlib.AsyncExitStack() as stack:
         if shutil.which("crond"):
             cron = await asyncio.create_subprocess_exec("crond", "-f", "-L", "/dev/stderr")

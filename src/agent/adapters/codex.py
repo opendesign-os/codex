@@ -16,6 +16,7 @@ class Codex(Adapter):
     config = ".codex/config.toml"
     protocols = (Protocol.OPENAI,)
     plugin = ("codex", "plugin")
+    sessions = (".codex/sessions", ".codex/archived_sessions")
     install = "add"
     uninstall = "remove"
     modes: ClassVar[dict[Permission, dict[str, str]]] = {

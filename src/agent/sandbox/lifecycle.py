@@ -8,6 +8,7 @@ from collections.abc import AsyncGenerator, Collection
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 from typing import Final
 
 from opensandbox import Sandbox, SandboxManager
@@ -123,12 +124,6 @@ async def _prune(labels: dict[str, str], image: str, fingerprint: str) -> Sandbo
 async def _create(adapter: Adapter, assistant: Assistant, metadata: dict[str, str], token: str) -> Sandbox:
     scope = metadata["agentos.scope"]
     placeholders = vault.issue(assistant)
-    home = Volume(
-        name="home",
-        host=Host(path=f"{env.host}/assistants/{scope}/{adapter.name}"),
-        mountPath=bridge.HOME,
-        readOnly=True,
-    )
     sandbox = await Sandbox.create(
         _image(adapter, assistant),
         timeout=assistant.sandbox.ttl,
@@ -141,7 +136,7 @@ async def _create(adapter: Adapter, assistant: Assistant, metadata: dict[str, st
         },
         metadata=metadata,
         resource=assistant.sandbox.model_dump(include={"cpu", "memory"}),
-        volumes=[home],
+        volumes=_volumes(adapter, scope),
         entrypoint=bridge.entrypoint(token),
         network_policy=_network(assistant),
         credential_proxy=CredentialProxyConfig(enabled=True),
@@ -155,6 +150,22 @@ async def _create(adapter: Adapter, assistant: Assistant, metadata: dict[str, st
         raise
     logger.info("Created %s sandbox %s for assistant %s", adapter.name, sandbox.id, scope)
     return sandbox
+
+
+def _volumes(adapter: Adapter, scope: str) -> list[Volume]:
+    base = f"assistants/{scope}"
+    volumes = [
+        Volume(
+            name="config", host=Host(path=f"{env.host}/{base}/{adapter.name}"), mountPath=bridge.SOURCE, readOnly=True
+        )
+    ]
+    for index, path in enumerate(adapter.sessions):
+        kept = f"{base}/sessions/{adapter.name}/{path}"
+        (Path(env.mount) / kept).mkdir(parents=True, exist_ok=True)
+        volumes.append(
+            Volume(name=f"session-{index}", host=Host(path=f"{env.host}/{kept}"), mountPath=f"{bridge.HOME}/{path}")
+        )
+    return volumes
 
 
 def _network(assistant: Assistant) -> NetworkPolicy:
@@ -186,7 +197,8 @@ def _fingerprint(adapter: Adapter, assistant: Assistant) -> str:
             "git": vault.logins(assistant),
         },
         "mount": env.host,
-        "bridge": [bridge.PROTOCOL, bridge.PORT, bridge.HOME],
+        "bridge": [bridge.PROTOCOL, bridge.PORT, bridge.SOURCE],
+        "sessions": adapter.sessions,
     }
     return _sign(json.dumps(shape, sort_keys=True))[:32]
 

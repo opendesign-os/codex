@@ -20,6 +20,7 @@ class Deepagents(Adapter):
     config = ".deepagents/config.toml"
     protocols = (Protocol.OPENAI, Protocol.ANTHROPIC)
     plugin = ("dcode", "plugin")
+    sessions = (".deepagents/.state", ".deepagents/conversation_history")
     modes: ClassVar[dict[Permission, dict[str, str]]] = {
         Permission.AUTO: {},
         Permission.EDIT: {},

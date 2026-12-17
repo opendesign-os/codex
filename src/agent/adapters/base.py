@@ -33,6 +33,7 @@ class Adapter(ABC):
     protocols: ClassVar[tuple[Protocol, ...]]
     modes: ClassVar[dict[Permission, dict[str, str]]]
     plugin: ClassVar[tuple[str, ...]]
+    sessions: ClassVar[tuple[str, ...]]
     install: ClassVar[str] = "install"
     uninstall: ClassVar[str] = "uninstall"
 
